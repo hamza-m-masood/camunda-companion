@@ -1,0 +1,29 @@
+name = "camunda-companion-push"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+# Poll the Camunda cluster for new incidents every minute.
+[triggers]
+crons = ["* * * * *"]
+
+# Create with: npx wrangler kv namespace create DEVICES
+# then paste the id below.
+[[kv_namespaces]]
+binding = "DEVICES"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+[vars]
+APNS_TOPIC = "dev.hamzamasood.camundacompanion"
+# Optional: point the relay at a Camunda 8 cluster so it can poll for incidents.
+# CAMUNDA_BASE_URL = "https://<region-id>.api.camunda.io/<cluster-id>/v2"
+# CAMUNDA_TOKEN_URL = "https://login.cloud.camunda.io/oauth/token"
+# CAMUNDA_AUDIENCE = "zeebe.camunda.io"
+
+# Secrets (set with `npx wrangler secret put <NAME>`):
+#   APNS_KEY_P8          contents of your AuthKey_XXXXXXXXXX.p8 file
+#   APNS_KEY_ID          the 10-character key id
+#   APNS_TEAM_ID         your Apple Developer team id
+#   RELAY_TOKEN          secret the app sends when registering its device token
+#   WEBHOOK_TOKEN        secret for POST /webhook (optional)
+#   CAMUNDA_CLIENT_ID    OIDC client id with access to the cluster (optional)
+#   CAMUNDA_CLIENT_SECRET  matching client secret (optional)
