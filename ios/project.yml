@@ -15,6 +15,10 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
+    # iPhone only. Unset, Xcode defaults to "1,2" (iPhone + iPad), which makes
+    # App Store Connect demand iPad screenshots and makes validation reject the
+    # portrait-only UISupportedInterfaceOrientations as an invalid iPad layout.
+    TARGETED_DEVICE_FAMILY: "1"
 
 targets:
   CamundaCompanion:
@@ -30,11 +34,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.hamzamasood.camundacompanion
         PRODUCT_NAME: CamundaCompanion
-        INFOPLIST_KEY_CFBundleDisplayName: Camunda Companion
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: true
-        INFOPLIST_KEY_UILaunchScreen_Generation: true
-        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: true
-        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_ENTITLEMENTS: CamundaCompanion/CamundaCompanion.entitlements
@@ -42,8 +42,16 @@ targets:
       path: CamundaCompanion/Info.plist
       properties:
         CFBundleDisplayName: Camunda Companion
+        # XcodeGen seeds the generated Info.plist with literal "1.0" / "1"
+        # (InfoPlistGenerator.swift); without these two keys MARKETING_VERSION and
+        # CURRENT_PROJECT_VERSION never reach the bundle and every upload reports
+        # CFBundleVersion 1, which App Store Connect rejects as a duplicate build.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
+        LSRequiresIPhoneOS: true
         NSFaceIDUsageDescription: "Face ID keeps Camunda Companion locked until you authenticate."
+        NSLocalNetworkUsageDescription: "Camunda Companion connects to the Camunda 8 cluster you configure on your local network."
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         CFBundleURLTypes:
@@ -55,6 +63,7 @@ targets:
         NSSupportsLiveActivities: true
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+        UIApplicationSupportsIndirectInputEvents: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -75,12 +84,19 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.hamzamasood.camundacompanion.widget
         PRODUCT_NAME: CamundaCompanionWidget
+        TARGETED_DEVICE_FAMILY: "1"
         SKIP_INSTALL: YES
         CODE_SIGN_ENTITLEMENTS: CamundaCompanionWidget/CamundaCompanionWidget.entitlements
     info:
       path: CamundaCompanionWidget/Info.plist
       properties:
         CFBundleDisplayName: Camunda Companion Widget
+        # Must match the app's version/build: App Store validation rejects an
+        # embedded extension whose CFBundleVersion or CFBundleShortVersionString
+        # differs from the host app's.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSSupportsLiveActivities: true
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
