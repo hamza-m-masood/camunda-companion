@@ -338,8 +338,11 @@ function json(body: unknown, status = 200): Response {
 
 function pemToArrayBuffer(pem: string): ArrayBuffer {
   const normalized = pem.replace(/\\n/g, "\n").replace(/\r/g, "");
+  // Strip the PEM armour lines (BEGIN/END markers) and any whitespace.
   const b64 = normalized
-    .replace(/[REDACTED PRIVATE KEY]/, "")
+    .split("\n")
+    .filter((line) => !line.startsWith("-----"))
+    .join("")
     .replace(/\s+/g, "");
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);

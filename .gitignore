@@ -7,3 +7,6 @@ ios/CamundaCompanion/CamundaCompanion.entitlements
 ios/CamundaCompanionWidget/Info.plist
 ios/CamundaCompanionWidget/CamundaCompanionWidget.entitlements
 build-errors.txt
+push-relay/node_modules/
+push-relay/.wrangler/
+push-relay/package-lock.json
