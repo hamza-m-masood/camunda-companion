@@ -71,7 +71,7 @@ jobs:
           set -e
           mkdir -p docs/screenshots
           xcrun simctl launch "$SIM_DEVICE" dev.hamzamasood.camundacompanion
-          sleep 8
+          sleep 10
           xcrun simctl io "$SIM_DEVICE" screenshot docs/screenshots/01-connect.png
           xcrun simctl terminate "$SIM_DEVICE" dev.hamzamasood.camundacompanion || true
 
@@ -79,7 +79,7 @@ jobs:
         run: |
           set -e
           SIMCTL_CHILD_DEMO_MODE=1 xcrun simctl launch "$SIM_DEVICE" dev.hamzamasood.camundacompanion
-          sleep 8
+          sleep 10
           xcrun simctl spawn "$SIM_DEVICE" launchctl list | grep -i camundacompanion || (echo "APP NOT RUNNING" && exit 1)
           xcrun simctl io "$SIM_DEVICE" screenshot docs/screenshots/02-tasks.png
           xcrun simctl terminate "$SIM_DEVICE" dev.hamzamasood.camundacompanion || true
@@ -88,10 +88,36 @@ jobs:
         run: |
           set -e
           SIMCTL_CHILD_DEMO_MODE=1 SIMCTL_CHILD_DEMO_TAB=incidents xcrun simctl launch "$SIM_DEVICE" dev.hamzamasood.camundacompanion
-          sleep 8
+          sleep 10
           xcrun simctl spawn "$SIM_DEVICE" launchctl list | grep -i camundacompanion || (echo "APP NOT RUNNING" && exit 1)
           xcrun simctl io "$SIM_DEVICE" screenshot docs/screenshots/03-incidents.png
           xcrun simctl terminate "$SIM_DEVICE" dev.hamzamasood.camundacompanion || true
+
+      # A blank white launch screen (or a shot taken before the first frame)
+      # still screenshots "successfully" but is useless for App Review and is
+      # rejected under guideline 2.3.3. Fail the job instead of committing it.
+      - name: Verify screenshots are not blank
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          from PIL import Image, ImageStat
+          import glob, sys
+          bad = []
+          for path in sorted(glob.glob("docs/screenshots/0*.png")):
+              im = Image.open(path).convert("L")
+              w, h = im.size
+              # Ignore the status bar and home indicator: judge what is on screen.
+              content = im.crop((0, int(h * 0.15), w, int(h * 0.85)))
+              stddev = ImageStat.Stat(content).stddev[0]
+              print(f"{path}: {w}x{h} content stddev={stddev:.1f}")
+              if stddev < 3 or w != 1320 or h != 2868:
+                  bad.append(path)
+          if bad:
+              print("Blank, uniform or wrong-size screenshots:", ", ".join(bad))
+              print("Re-run the workflow; if 02-tasks.png is blank the app is still on the launch screen when the shot is taken.")
+              sys.exit(1)
+          PY
 
       - name: Commit generated assets
         run: |

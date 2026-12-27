@@ -35,6 +35,17 @@ jobs:
           set -o pipefail
           xcodegen generate 2>&1 | tee ../generate.log
 
+      # ITMS-90717: the App Store rejects any app icon PNG that carries an alpha
+      # channel, even when every pixel is opaque. Fail here rather than at upload.
+      - name: Verify app icon has no alpha channel
+        run: |
+          python3 -c "import sys; d=open('ios/CamundaCompanion/Assets.xcassets/AppIcon.appiconset/AppIcon.png','rb').read(26); print('AppIcon PNG colour type:', d[25]); sys.exit(0 if d[25]==2 else 'AppIcon.png must be colour type 2 (RGB, no alpha) - regenerate with Scripts/make-icon.swift')"
+
+      - name: Verify generated Info.plist versions are variable-driven
+        run: |
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" ios/CamundaCompanion/Info.plist | grep -Fxq '$(CURRENT_PROJECT_VERSION)' || { echo "CFBundleVersion is not \$(CURRENT_PROJECT_VERSION) - the release build number override will be ignored"; exit 1; }
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" ios/CamundaCompanionWidget/Info.plist | grep -Fxq '$(CURRENT_PROJECT_VERSION)' || { echo "widget CFBundleVersion is not \$(CURRENT_PROJECT_VERSION)"; exit 1; }
+
       - name: Build for iOS Simulator (unsigned)
         run: |
           set -o pipefail
@@ -49,8 +60,10 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build 2>&1 | tee build.log
 
-      - name: Verify privacy manifest is bundled
-        run: test -f build/Build/Products/Debug-iphonesimulator/CamundaCompanion.app/PrivacyInfo.xcprivacy
+      - name: Verify privacy manifests are bundled
+        run: |
+          test -f build/Build/Products/Debug-iphonesimulator/CamundaCompanion.app/PrivacyInfo.xcprivacy
+          test -f build/Build/Products/Debug-iphonesimulator/CamundaCompanion.app/PlugIns/CamundaCompanionWidget.appex/PrivacyInfo.xcprivacy
 
       # On failure, publish the compiler errors to the repo so they are readable
       # without admin access to the Actions logs.
@@ -58,10 +71,10 @@ jobs:
         if: failure()
         run: |
           {
-            echo "## xcodegen";
-            [ -f generate.log ] && tail -40 generate.log || true;
-            echo "## xcodebuild errors";
-            [ -f build.log ] && grep -E "error:|fatal error:|The following build commands failed|error generated" build.log | head -80 || true;
+            echo "## xcodegen"
+            [ -f generate.log ] && tail -40 generate.log || true
+            echo "## xcodebuild errors"
+            [ -f build.log ] && grep -E "error:|fatal error:|The following build commands failed|error generated" build.log | head -80 || true
           } > build-errors.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
