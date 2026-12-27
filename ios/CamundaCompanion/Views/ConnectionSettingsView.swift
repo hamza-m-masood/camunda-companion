@@ -1,0 +1,123 @@
+import SwiftUI
+
+struct ConnectionSettingsView: View {
+    let isOnboarding: Bool
+
+    @EnvironmentObject private var appState: AppState
+
+    @State private var baseURL = ""
+    @State private var authMode: AuthMode = .none
+    @State private var username = ""
+    @State private var secret = ""
+    @State private var didLoad = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if isOnboarding {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Your cluster, in your pocket")
+                                .font(.title3.weight(.semibold))
+                            Text("Connect to a Camunda 8 Orchestration Cluster to triage incidents and handle user tasks from your iPhone.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                Section("Orchestration cluster") {
+                    TextField("Base URL (…/v2)", text: $baseURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    Picker("Authentication", selection: $authMode) {
+                        ForEach(AuthMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                }
+
+                switch authMode {
+                case .none:
+                    Section {
+                        Text("No credentials are sent. Use this only for local development clusters.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                case .basic:
+                    Section("Basic auth") {
+                        TextField("Username", text: $username)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("Password", text: $secret)
+                    }
+                case .bearer:
+                    Section("Bearer token") {
+                        SecureField("Access token", text: $secret)
+                    }
+                }
+
+                Section("Status") {
+                    statusRow
+                    Button("Test connection") {
+                        Task { await appState.checkConnection() }
+                    }
+                }
+
+                Section {
+                    Button("Save configuration") { save() }
+                        .disabled(baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } footer: {
+                    Text("Credentials are stored in the iOS Keychain and only ever leave this device as the Authorization header sent to your cluster.")
+                }
+
+                if !isOnboarding {
+                    Section {
+                        Button("Reset configuration", role: .destructive) {
+                            appState.reset()
+                        }
+                    }
+                }
+            }
+            .navigationTitle(isOnboarding ? "Connect" : "Settings")
+            .onAppear(perform: loadIfNeeded)
+        }
+    }
+
+    @ViewBuilder
+    private var statusRow: some View {
+        switch appState.connectionStatus {
+        case .unknown:
+            Label("Not checked yet", systemImage: "minus.circle")
+                .foregroundStyle(.secondary)
+        case .checking:
+            Label("Testing connection…", systemImage: "arrow.triangle.2.circlepath")
+                .foregroundStyle(.secondary)
+        case .connected(let version):
+            Label("Connected (\(version))", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        case .failed(let message):
+            Label(message, systemImage: "xmark.octagon.fill")
+                .foregroundStyle(.red)
+        }
+    }
+
+    private func loadIfNeeded() {
+        guard !didLoad else { return }
+        didLoad = true
+        baseURL = appState.config.baseURL
+        authMode = appState.config.authMode
+        username = appState.config.username
+    }
+
+    private func save() {
+        var newConfig = appState.config
+        newConfig.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        newConfig.authMode = authMode
+        newConfig.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        appState.save(config: newConfig, secret: secret)
+        secret = ""
+    }
+}
