@@ -65,7 +65,7 @@ final class AppState: ObservableObject {
     /// In-memory demo session started from the onboarding screen ("Explore with demo data").
     @Published var isDemoSession = false
 
-    /// Launched with `-demoMode`: show bundled sample data (App Store screenshots, previews).
+    /// Launched with `DEMO_MODE=1` (or `-demoMode`): show bundled sample data.
     let isDemo: Bool
 
     /// True when sample data should be shown instead of hitting a cluster.
@@ -78,7 +78,8 @@ final class AppState: ObservableObject {
     private static let configKey = "cluster.config"
 
     init() {
-        isDemo = ProcessInfo.processInfo.arguments.contains("-demoMode")
+        let environment = ProcessInfo.processInfo.environment
+        isDemo = environment["DEMO_MODE"] == "1" || ProcessInfo.processInfo.arguments.contains("-demoMode")
 
         if let data = UserDefaults.standard.data(forKey: Self.configKey),
            let decoded = try? JSONDecoder().decode(ClusterConfig.self, from: data) {
