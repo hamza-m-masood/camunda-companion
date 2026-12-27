@@ -168,7 +168,7 @@ extension Incident {
         errorMessage = try container.decodeIfPresent(String.self, forKey: .errorMessage)
         state = try container.decodeIfPresent(String.self, forKey: .state)
         creationTime = try container.decodeIfPresent(String.self, forKey: .creationTime)
-        jobKey = try decodeKeyIfPresent(container, forKey: .jobKey)
+        jobKey = try decodeKeyIfPresent(container, .jobKey)
         elementInstanceKey = try decodeKeyIfPresent(container, .elementInstanceKey)
         processDefinitionId = try container.decodeIfPresent(String.self, forKey: .processDefinitionId)
         rootProcessInstanceKey = try decodeKeyIfPresent(container, .rootProcessInstanceKey)
