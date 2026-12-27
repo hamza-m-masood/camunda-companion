@@ -1,29 +1,34 @@
 name = "camunda-companion-push"
 main = "src/index.ts"
+# Workers bundles src/index.ts with esbuild; no runtime npm dependencies.
 compatibility_date = "2026-01-01"
 
-# Poll the Camunda cluster for new incidents every minute.
+# Poll the Camunda cluster for new incidents every minute (cron runs in UTC).
+# The handler returns immediately when the CAMUNDA_* settings below are unset.
 [triggers]
 crons = ["* * * * *"]
 
 # Create with: npx wrangler kv namespace create DEVICES
-# then paste the id below.
+# then paste the id below. Deploy fails until the placeholder is replaced.
 [[kv_namespaces]]
 binding = "DEVICES"
 id = "REPLACE_WITH_KV_NAMESPACE_ID"
 
+# Plaintext vars only — anything secret goes in `wrangler secret put` (below).
 [vars]
 APNS_TOPIC = "dev.hamzamasood.camundacompanion"
 # Optional: point the relay at a Camunda 8 cluster so it can poll for incidents.
+# All four of these plus the two CAMUNDA_* secrets must be set, otherwise the
+# cron exits without making any request.
 # CAMUNDA_BASE_URL = "https://<region-id>.api.camunda.io/<cluster-id>/v2"
 # CAMUNDA_TOKEN_URL = "https://login.cloud.camunda.io/oauth/token"
-# CAMUNDA_AUDIENCE = "zeebe.camunda.io"
+# CAMUNDA_AUDIENCE = "zeebe.camunda.io"   # Camunda 8 SaaS only
 
 # Secrets (set with `npx wrangler secret put <NAME>`):
-#   APNS_KEY_P8          contents of your AuthKey_XXXXXXXXXX.p8 file
-#   APNS_KEY_ID          the 10-character key id
-#   APNS_TEAM_ID         your Apple Developer team id
-#   RELAY_TOKEN          secret the app sends when registering its device token
-#   WEBHOOK_TOKEN        secret for POST /webhook (optional)
-#   CAMUNDA_CLIENT_ID    OIDC client id with access to the cluster (optional)
+#   APNS_KEY_P8            contents of your AuthKey_XXXXXXXXXX.p8 file (required)
+#   APNS_KEY_ID            the 10-character key id (required)
+#   APNS_TEAM_ID           your Apple Developer team id (required)
+#   RELAY_TOKEN            secret the app sends when registering its device token (required)
+#   WEBHOOK_TOKEN          secret for POST /webhook; omit to disable the route (optional)
+#   CAMUNDA_CLIENT_ID      OIDC client id with access to the cluster (optional)
 #   CAMUNDA_CLIENT_SECRET  matching client secret (optional)
