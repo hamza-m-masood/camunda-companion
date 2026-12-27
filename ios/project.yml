@@ -1,0 +1,55 @@
+name: CamundaCompanion
+options:
+  bundleIdPrefix: dev.hamzamasood
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  CamundaCompanion:
+    type: application
+    platform: iOS
+    sources:
+      - path: CamundaCompanion
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.hamzamasood.camundacompanion
+        PRODUCT_NAME: CamundaCompanion
+        INFOPLIST_KEY_CFBundleDisplayName: Camunda Companion
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: true
+        INFOPLIST_KEY_UILaunchScreen_Generation: true
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: true
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+    info:
+      path: CamundaCompanion/Info.plist
+      properties:
+        CFBundleDisplayName: Camunda Companion
+        ITSAppUsesNonExemptEncryption: false
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+
+schemes:
+  CamundaCompanion:
+    build:
+      targets:
+        CamundaCompanion: all
+    run:
+      config: Debug
+    archive:
+      config: Release
