@@ -3,3 +3,7 @@ xcuserdata/
 DerivedData/
 build/
 ios/CamundaCompanion/Info.plist
+ios/CamundaCompanion/CamundaCompanion.entitlements
+ios/CamundaCompanionWidget/Info.plist
+ios/CamundaCompanionWidget/CamundaCompanionWidget.entitlements
+build-errors.txt

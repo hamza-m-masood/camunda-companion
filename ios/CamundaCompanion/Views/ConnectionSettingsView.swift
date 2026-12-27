@@ -4,6 +4,7 @@ struct ConnectionSettingsView: View {
     let isOnboarding: Bool
 
     @EnvironmentObject private var appState: AppState
+    @ObservedObject private var push = PushService.shared
 
     @State private var baseURL = ""
     @State private var authMode: AuthMode = .none
@@ -12,6 +13,9 @@ struct ConnectionSettingsView: View {
     @State private var oidcIssuer = ""
     @State private var oidcClientID = ""
     @State private var oidcScopes = "openid profile"
+    @State private var pushRelayURL = ""
+    @State private var pushRelayToken = ""
+    @State private var pushMessage: String?
     @State private var didLoad = false
 
     var body: some View {
@@ -79,6 +83,44 @@ struct ConnectionSettingsView: View {
                     }
                 }
 
+                Section {
+                    Button("Enable notifications") {
+                        Task { await push.requestAuthorizationAndRegister() }
+                    }
+                    if let token = push.deviceToken, !token.isEmpty {
+                        LabeledContent("Device token", value: "\(token.prefix(12))…")
+                    }
+                    TextField("Relay URL", text: $pushRelayURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    SecureField("Relay token", text: $pushRelayToken)
+                    Button("Register this device with relay") {
+                        appState.savePushRelay(url: pushRelayURL, token: pushRelayToken)
+                        Task {
+                            let result = await push.registerWithRelay(
+                                relayURL: appState.config.pushRelayURL,
+                                relayToken: appState.relayToken()
+                            )
+                            pushMessage = result ?? "Registered with relay."
+                        }
+                    }
+                    if let pushMessage {
+                        Text(pushMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let error = push.lastError {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                } header: {
+                    Text("Push notifications")
+                } footer: {
+                    Text("Optional. The relay polls your cluster for new incidents and sends APNs alerts. The relay token is stored in the Keychain.")
+                }
+
                 Section("Status") {
                     statusRow
                     if authMode == .oidc {
@@ -121,6 +163,7 @@ struct ConnectionSettingsView: View {
             }
             .navigationTitle(isOnboarding ? "Connect" : "Settings")
             .onAppear(perform: loadIfNeeded)
+            .task { await push.refreshStatus() }
         }
     }
 
@@ -151,6 +194,8 @@ struct ConnectionSettingsView: View {
         oidcIssuer = appState.config.oidcIssuer
         oidcClientID = appState.config.oidcClientID
         oidcScopes = appState.config.oidcScopes
+        pushRelayURL = appState.config.pushRelayURL
+        pushRelayToken = appState.relayToken()
     }
 
     private func save() {

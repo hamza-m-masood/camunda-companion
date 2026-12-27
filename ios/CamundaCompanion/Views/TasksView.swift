@@ -78,6 +78,7 @@ struct TasksView: View {
         if appState.isDemo {
             tasks = SampleData.tasks
             errorMessage = nil
+            AppGroup.storePending(names: SampleData.tasks.map { $0.name ?? "Task" })
             return
         }
         if appState.config.authMode == .oidc && appState.tokens == nil {
@@ -94,6 +95,8 @@ struct TasksView: View {
         do {
             tasks = try await client.searchUserTasks()
             errorMessage = nil
+            AppGroup.storePending(names: tasks.map { $0.name ?? "Task \($0.userTaskKey)" })
+            await LiveActivityController.sync(count: tasks.count, topTaskName: tasks.first?.name)
         } catch {
             errorMessage = error.localizedDescription
         }

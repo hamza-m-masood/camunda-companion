@@ -5,6 +5,7 @@ enum KeychainAccount: String {
     case basicUsername
     case basicPassword
     case bearerToken
+    case pushRelayToken
     case oidcAccessToken
     case oidcRefreshToken
     case oidcIDToken

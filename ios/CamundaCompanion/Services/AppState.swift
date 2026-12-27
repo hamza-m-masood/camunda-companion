@@ -26,9 +26,10 @@ struct ClusterConfig: Codable, Equatable {
     var oidcIssuer: String = ""
     var oidcClientID: String = ""
     var oidcScopes: String = "openid profile"
+    var pushRelayURL: String = ""
 
     private enum CodingKeys: String, CodingKey {
-        case baseURL, authMode, username, oidcIssuer, oidcClientID, oidcScopes
+        case baseURL, authMode, username, oidcIssuer, oidcClientID, oidcScopes, pushRelayURL
     }
 
     init() {}
@@ -41,6 +42,7 @@ struct ClusterConfig: Codable, Equatable {
         oidcIssuer = try container.decodeIfPresent(String.self, forKey: .oidcIssuer) ?? ""
         oidcClientID = try container.decodeIfPresent(String.self, forKey: .oidcClientID) ?? ""
         oidcScopes = try container.decodeIfPresent(String.self, forKey: .oidcScopes) ?? "openid profile"
+        pushRelayURL = try container.decodeIfPresent(String.self, forKey: .pushRelayURL) ?? ""
     }
 }
 
@@ -121,11 +123,26 @@ final class AppState: ObservableObject {
         connectionStatus = .unknown
     }
 
+    func savePushRelay(url: String, token: String) {
+        config.pushRelayURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let data = try? JSONEncoder().encode(config) {
+            defaults.set(data, forKey: Self.configKey)
+        }
+        if !token.isEmpty {
+            keychain.set(token, for: .pushRelayToken)
+        }
+    }
+
+    func relayToken() -> String {
+        keychain.get(.pushRelayToken)
+    }
+
     func reset() {
         defaults.removeObject(forKey: Self.configKey)
         keychain.remove(.basicUsername)
         keychain.remove(.basicPassword)
         keychain.remove(.bearerToken)
+        keychain.remove(.pushRelayToken)
         tokenStore.clear()
         tokens = nil
         account = nil
