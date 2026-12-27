@@ -17,6 +17,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Show Xcode version
+        run: xcodebuild -version
+
       - name: Install XcodeGen
         run: |
           curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
@@ -28,6 +31,17 @@ jobs:
         working-directory: ios
         run: xcodegen generate
 
+      # Guards the two upload-time rejections that are cheap to catch here:
+      # ITMS-90717 (icon with an alpha channel) and CFBundleVersion drift.
+      - name: Preflight checks
+        run: |
+          set -euo pipefail
+          python3 -c "import struct,sys; d=open('ios/CamundaCompanion/Assets.xcassets/AppIcon.appiconset/AppIcon.png','rb').read(26); ct=d[25]; print('AppIcon PNG colour type:', ct); sys.exit(0 if ct==2 else 'AppIcon.png must be colour type 2 (RGB, no alpha): run Scripts/make-icon.swift')"
+          plutil -lint ios/CamundaCompanion/Info.plist
+          plutil -lint ios/CamundaCompanionWidget/Info.plist
+          plutil -lint ios/CamundaCompanion/CamundaCompanion.entitlements
+          plutil -lint ios/CamundaCompanionWidget/CamundaCompanionWidget.entitlements
+
       - name: Archive and upload to App Store Connect
         env:
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -37,8 +51,15 @@ jobs:
           BUILD_NUMBER: ${{ github.event.inputs.build_number }}
         run: |
           set -euo pipefail
+          umask 077
           BUILD="${BUILD_NUMBER:-${{ github.run_number }}}"
-          echo "$ASC_KEY_P8" > /tmp/AuthKey.p8
+          # Strip CR in case the secret was pasted with Windows line endings,
+          # keep the file readable only by this user, and delete it on exit.
+          trap 'rm -f /tmp/AuthKey.p8 /tmp/ExportOptions.plist' EXIT
+          printf '%s\n' "$ASC_KEY_P8" | tr -d '\r' > /tmp/AuthKey.p8
+          chmod 600 /tmp/AuthKey.p8
+          grep -q "BEGIN PRIVATE KEY" /tmp/AuthKey.p8 || { echo "ASC_KEY_P8 does not look like a .p8 private key"; exit 1; }
+
           xcodebuild \
             -project ios/CamundaCompanion.xcodeproj \
             -scheme CamundaCompanion \
@@ -53,6 +74,19 @@ jobs:
             CURRENT_PROJECT_VERSION="$BUILD" \
             archive
 
+          APP_PLIST=build/CamundaCompanion.xcarchive/Products/Applications/CamundaCompanion.app/Info.plist
+          WIDGET_PLIST=build/CamundaCompanion.xcarchive/Products/Applications/CamundaCompanion.app/PlugIns/CamundaCompanionWidget.appex/Info.plist
+          APP_BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PLIST")
+          WIDGET_BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$WIDGET_PLIST")
+          APP_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PLIST")
+          WIDGET_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$WIDGET_PLIST")
+          echo "archived app $APP_VERSION ($APP_BUILD), widget $WIDGET_VERSION ($WIDGET_BUILD)"
+          test "$APP_BUILD" = "$BUILD" || { echo "App CFBundleVersion $APP_BUILD != requested $BUILD"; exit 1; }
+          test "$WIDGET_BUILD" = "$BUILD" || { echo "Widget CFBundleVersion $WIDGET_BUILD != requested $BUILD"; exit 1; }
+          test "$APP_VERSION" = "$WIDGET_VERSION" || { echo "App/widget CFBundleShortVersionString mismatch"; exit 1; }
+          test -f build/CamundaCompanion.xcarchive/Products/Applications/CamundaCompanion.app/PrivacyInfo.xcprivacy || { echo "app privacy manifest missing"; exit 1; }
+          test -f build/CamundaCompanion.xcarchive/Products/Applications/CamundaCompanion.app/PlugIns/CamundaCompanionWidget.appex/PrivacyInfo.xcprivacy || { echo "widget privacy manifest missing"; exit 1; }
+
           cat > /tmp/ExportOptions.plist <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -66,9 +100,12 @@ jobs:
             <string>automatic</string>
             <key>teamID</key>
             <string>$TEAM_ID</string>
+            <key>uploadSymbols</key>
+            <true/>
           </dict>
           </plist>
           PLIST
+          plutil -lint /tmp/ExportOptions.plist
 
           xcodebuild -exportArchive \
             -archivePath build/CamundaCompanion.xcarchive \

@@ -6,15 +6,17 @@ Camunda Companion is an unofficial open-source iOS client for Camunda 8 clusters
 
 ## Data we do not collect
 
-We do not collect, store, sell or share any personal data. The app contains no analytics, no advertising SDKs and no third-party trackers. There are no user accounts with us.
+We do not collect, store, sell or share any personal data. The app contains no analytics, no advertising SDKs and no third-party trackers. There are no user accounts with us, and the App Store privacy label for the app is **Data Not Collected**.
 
 ## Data stored on your device
 
 - **Connection settings** — cluster base URL, OIDC issuer URL, client ID, scopes (stored in `UserDefaults`).
+- **Pending task names** — the titles of open user tasks written to the App Group container (`group.dev.hamzamasood.camundacompanion`) so the Home Screen widget and Live Activity can show them. This container is shared only between the app, its widget extension, and the Live Activity; it is not synced or uploaded.
 - **Credentials and tokens** — passwords, access/refresh/ID tokens and the push-relay token (stored in the iOS Keychain with `AfterFirstUnlockThisDeviceOnly`).
 - **APNs device token** — requested only if you enable notifications.
+- **Demo data** — bundled sample tasks and incidents are compiled into the app; nothing is downloaded when you use the demo.
 
-All of the above stays on your device and is removed when you reset the configuration or delete the app.
+All of the above stays on your device and is removed when you reset the configuration or delete the app. The app never receives your Face ID, Touch ID or device passcode: biometric and passcode matching is performed by iOS through Local Authentication, which only tells the app whether the check succeeded.
 
 ## Data sent off your device
 
