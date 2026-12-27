@@ -33,7 +33,7 @@ struct TasksView: View {
     private var content: some View {
         if isLoading && tasks.isEmpty {
             ProgressView("Loading tasks…")
-        } else if appState.config.authMode == .oidc && appState.tokens == nil {
+        } else if appState.config.authMode == .oidc && appState.tokens == nil && !appState.showsDemo {
             VStack(spacing: 16) {
                 ContentUnavailableView("Not signed in", systemImage: "person.crop.circle.badge.exclamationmark", description: Text("Sign in with OIDC to load your tasks."))
                 Button("Sign in") {
@@ -75,7 +75,7 @@ struct TasksView: View {
 
     @MainActor
     private func load() async {
-        if appState.isDemo {
+        if appState.showsDemo {
             tasks = SampleData.tasks
             errorMessage = nil
             AppGroup.storePending(names: SampleData.tasks.map { $0.name ?? "Task" })
@@ -104,6 +104,7 @@ struct TasksView: View {
 
     @MainActor
     private func claim(_ task: UserTask) async {
+        guard !appState.showsDemo else { return }
         guard let client = await appState.authorizedClient() else { return }
         busyKey = task.userTaskKey
         defer { busyKey = nil }
@@ -117,6 +118,7 @@ struct TasksView: View {
 
     @MainActor
     private func complete(_ task: UserTask) async {
+        guard !appState.showsDemo else { return }
         guard let client = await appState.authorizedClient() else { return }
         busyKey = task.userTaskKey
         defer { busyKey = nil }

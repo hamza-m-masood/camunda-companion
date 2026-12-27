@@ -32,6 +32,13 @@ struct ConnectionSettingsView: View {
                         }
                         .padding(.vertical, 4)
                     }
+                    Section {
+                        Button("Explore with demo data") {
+                            appState.startDemo()
+                        }
+                    } footer: {
+                        Text("Previews the app with bundled sample tasks and incidents — no cluster needed.")
+                    }
                 }
 
                 Section("Orchestration cluster") {

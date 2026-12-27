@@ -9,7 +9,7 @@ struct RootView: View {
         Group {
             if !appState.isConfigured {
                 ConnectionSettingsView(isOnboarding: true)
-            } else if appState.isDemo || appLock.isUnlocked {
+            } else if appState.showsDemo || appLock.isUnlocked {
                 MainTabView()
             } else {
                 LockView()
@@ -17,7 +17,7 @@ struct RootView: View {
         }
         .environmentObject(appLock)
         .task {
-            if appState.isConfigured && !appState.isDemo {
+            if appState.isConfigured && !appState.showsDemo {
                 await appLock.unlock()
             }
         }
@@ -55,14 +55,19 @@ struct LockView: View {
 }
 
 struct MainTabView: View {
+    @State private var selection: Int = ProcessInfo.processInfo.arguments.contains("-demoTabIncidents") ? 1 : 0
+
     var body: some View {
-        TabView {
+        TabView(selection: $selection) {
             TasksView()
                 .tabItem { Label("Tasks", systemImage: "checklist") }
+                .tag(0)
             IncidentsView()
                 .tabItem { Label("Incidents", systemImage: "exclamationmark.triangle") }
+                .tag(1)
             ConnectionSettingsView(isOnboarding: false)
                 .tabItem { Label("Settings", systemImage: "gearshape") }
+                .tag(2)
         }
     }
 }

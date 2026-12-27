@@ -1,0 +1,88 @@
+name: iOS assets
+
+on:
+  push:
+    paths:
+      - "ios/CamundaCompanion/Assets.xcassets/**"
+      - "Scripts/**"
+      - ".github/workflows/assets.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  assets:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Render app icon
+        run: swift Scripts/make-icon.swift ios/CamundaCompanion/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+      - name: Install XcodeGen
+        run: |
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp
+          PREFIX="$HOME/.local" bash /tmp/xcodegen/install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build for iOS Simulator (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ios/CamundaCompanion.xcodeproj \
+            -scheme CamundaCompanion \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Capture App Store screenshots
+        run: |
+          set -e
+          DEVICE=""
+          for CANDIDATE in "iPhone 16 Pro Max" "iPhone 17 Pro Max" "iPhone 16 Plus" "iPhone 15 Pro Max"; do
+            DEVICE=$(xcrun simctl list devices available | grep "$CANDIDATE (" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/' || true)
+            if [ -n "$DEVICE" ]; then break; fi
+          done
+          if [ -z "$DEVICE" ]; then
+            DEVICE=$(xcrun simctl list devices available | grep -E '^[[:space:]]+iPhone [0-9]' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          fi
+          echo "Using simulator $DEVICE"
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl status_bar "$DEVICE" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 || true
+          xcrun simctl install "$DEVICE" build/Build/Products/Debug-iphonesimulator/CamundaCompanion.app
+          mkdir -p docs/screenshots
+          xcrun simctl launch "$DEVICE" dev.hamzamasood.camundacompanion
+          sleep 8
+          xcrun simctl io "$DEVICE" screenshot docs/screenshots/01-connect.png
+          xcrun simctl terminate "$DEVICE" dev.hamzamasood.camundacompanion || true
+          xcrun simctl launch "$DEVICE" dev.hamzamasood.camundacompanion -demoMode
+          sleep 6
+          xcrun simctl io "$DEVICE" screenshot docs/screenshots/02-tasks.png
+          xcrun simctl terminate "$DEVICE" dev.hamzamasood.camundacompanion || true
+          xcrun simctl launch "$DEVICE" dev.hamzamasood.camundacompanion -demoMode -demoTabIncidents
+          sleep 6
+          xcrun simctl io "$DEVICE" screenshot docs/screenshots/03-incidents.png
+
+      - name: Commit generated assets
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ios/CamundaCompanion/Assets.xcassets/AppIcon.appiconset/AppIcon.png docs/screenshots
+          if git diff --cached --quiet; then
+            echo "No asset changes"
+          else
+            git commit -m "chore: regenerate app icon and screenshots [skip ci]"
+            git pull --rebase origin main || true
+            git push || true
+          fi

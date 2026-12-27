@@ -62,8 +62,14 @@ final class AppState: ObservableObject {
     @Published var account: OIDCAccount?
     @Published var authError: String?
 
+    /// In-memory demo session started from the onboarding screen ("Explore with demo data").
+    @Published var isDemoSession = false
+
     /// Launched with `-demoMode`: show bundled sample data (App Store screenshots, previews).
     let isDemo: Bool
+
+    /// True when sample data should be shown instead of hitting a cluster.
+    var showsDemo: Bool { isDemo || isDemoSession }
 
     private let defaults = UserDefaults.standard
     private let keychain = KeychainStore()
@@ -93,6 +99,12 @@ final class AppState: ObservableObject {
     }
 
     // MARK: - Configuration
+
+    func startDemo() {
+        isDemoSession = true
+        isConfigured = true
+        connectionStatus = .unknown
+    }
 
     func save(config newValue: ClusterConfig, secret: String) {
         config = newValue
@@ -147,6 +159,7 @@ final class AppState: ObservableObject {
         tokens = nil
         account = nil
         authError = nil
+        isDemoSession = false
         config = ClusterConfig()
         isConfigured = false
         connectionStatus = .unknown

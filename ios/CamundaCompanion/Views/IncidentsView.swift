@@ -33,7 +33,7 @@ struct IncidentsView: View {
     private var content: some View {
         if isLoading && incidents.isEmpty {
             ProgressView("Loading incidents…")
-        } else if appState.config.authMode == .oidc && appState.tokens == nil {
+        } else if appState.config.authMode == .oidc && appState.tokens == nil && !appState.showsDemo {
             VStack(spacing: 16) {
                 ContentUnavailableView("Not signed in", systemImage: "person.crop.circle.badge.exclamationmark", description: Text("Sign in with OIDC to load incidents."))
                 Button("Sign in") {
@@ -68,7 +68,7 @@ struct IncidentsView: View {
 
     @MainActor
     private func load() async {
-        if appState.isDemo {
+        if appState.showsDemo {
             incidents = SampleData.incidents
             errorMessage = nil
             return
@@ -94,6 +94,7 @@ struct IncidentsView: View {
 
     @MainActor
     private func resolve(_ incident: Incident) async {
+        guard !appState.showsDemo else { return }
         guard let client = await appState.authorizedClient() else { return }
         busyKey = incident.incidentKey
         defer { busyKey = nil }
