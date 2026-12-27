@@ -4,10 +4,5 @@
 ⚙️  Writing project...
 Created project at /Users/runner/work/camunda-companion/camunda-companion/ios/CamundaCompanion.xcodeproj
 ## xcodebuild errors
-/Users/runner/work/camunda-companion/camunda-companion/ios/CamundaCompanion/Views/ConnectionSettingsView.swift:64:28: error: missing argument label 'content:' in call
-/Users/runner/work/camunda-companion/camunda-companion/ios/CamundaCompanion/Views/ConnectionSettingsView.swift:64:29: error: cannot convert value of type 'String' to expected argument type '() -> Content'
-/Users/runner/work/camunda-companion/camunda-companion/ios/CamundaCompanion/Views/ConnectionSettingsView.swift:64:21: error: generic parameter 'Content' could not be inferred
-/Users/runner/work/camunda-companion/camunda-companion/ios/CamundaCompanion/Views/ConnectionSettingsView.swift:64:28: error: missing argument label 'content:' in call
-/Users/runner/work/camunda-companion/camunda-companion/ios/CamundaCompanion/Views/ConnectionSettingsView.swift:64:29: error: cannot convert value of type 'String' to expected argument type '() -> Content'
-/Users/runner/work/camunda-companion/camunda-companion/ios/CamundaCompanion/Views/ConnectionSettingsView.swift:64:21: error: generic parameter 'Content' could not be inferred
+/Users/runner/work/camunda-companion/camunda-companion/ios/CamundaCompanion/Models/Models.swift:171:40: error: extraneous argument label 'forKey:' in call
 The following build commands failed:
