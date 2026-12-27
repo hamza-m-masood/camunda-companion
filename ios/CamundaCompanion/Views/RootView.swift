@@ -55,7 +55,7 @@ struct LockView: View {
 }
 
 struct MainTabView: View {
-    @State private var selection: Int = ProcessInfo.processInfo.arguments.contains("-demoTabIncidents") ? 1 : 0
+    @State private var selection: Int = MainTabView.initialSelection()
 
     var body: some View {
         TabView(selection: $selection) {
@@ -69,5 +69,12 @@ struct MainTabView: View {
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(2)
         }
+    }
+
+    private static func initialSelection() -> Int {
+        if ProcessInfo.processInfo.environment["DEMO_TAB"] == "incidents" {
+            return 1
+        }
+        return ProcessInfo.processInfo.arguments.contains("-demoTabIncidents") ? 1 : 0
     }
 }
