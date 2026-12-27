@@ -1,31 +1,33 @@
 # Camunda Companion
 
 [![iOS build](https://github.com/hamza-m-masood/camunda-companion/actions/workflows/ios.yml/badge.svg)](https://github.com/hamza-m-masood/camunda-companion/actions/workflows/ios.yml)
+[![iOS assets](https://github.com/hamza-m-masood/camunda-companion/actions/workflows/assets.yml/badge.svg)](https://github.com/hamza-m-masood/camunda-companion/actions/workflows/assets.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 An unofficial native iOS companion for **Camunda 8** — triage incidents and handle user tasks from your phone.
 
 Camunda 8 ships Operate and Tasklist as web apps only. There is no official mobile app, and task notifications are still on the product backlog — so the moment an approval is waiting, you're tied to a laptop. This is a small, dependency-free SwiftUI client for the **Orchestration Cluster REST API (v2)** that closes that gap.
 
-## Status
+| Tasks | Incidents | Connect |
+| --- | --- | --- |
+| ![Tasks](docs/screenshots/02-tasks.png) | ![Incidents](docs/screenshots/03-incidents.png) | ![Connect](docs/screenshots/01-connect.png) |
 
-Early scaffold (`0.1.0`): the app talks to a cluster, but there is no push, no OIDC login and no App Store release yet. See [ROADMAP.md](ROADMAP.md).
+## Features
 
-What works today:
-
-- Connect to a Camunda 8 Orchestration Cluster — local, self-managed, or SaaS
-- Auth: none (local dev), Basic auth, or a manual Bearer token
-- Connection check via `GET /v2/topology`
-- **Tasks** — list open user tasks, claim (when a username is set for Basic auth) and complete them
-- **Incidents** — list active incidents and resolve them
-- Settings stored in `UserDefaults`, credentials in the iOS Keychain (`AfterFirstUnlockThisDeviceOnly`)
+- **OIDC sign-in** — authorization code + PKCE (S256) against any OIDC provider (Camunda Identity / Keycloak, or SaaS). Discovery-driven endpoints with an issuer match check, `state` + `nonce` validation, Keychain-backed tokens, refresh, and revocation on sign-out. Public client: no secret ever lives on the device.
+- **Tasks** — list open user tasks (`POST /v2/user-tasks/search`), claim (`/assignment`) and complete (`/completion`).
+- **Incidents** — list ACTIVE incidents (`POST /v2/incidents/search`) and resolve them (`/resolution`).
+- **Push notifications** — optional Cloudflare Worker relay ([`push-relay/`](push-relay/README.md)) polls the cluster for new incidents and sends APNs alerts; the app registers its APNs token from Settings.
+- **App lock** — Face ID / Touch ID / passcode gate on launch and after backgrounding.
+- **Widget & Live Activity** — pending-task count widget and a Live Activity for waiting approvals, sharing state through an App Group.
+- **Demo mode** — "Explore with demo data" on the connect screen, or launch with `-demoMode`.
 
 ## Requirements
 
 - macOS with Xcode 16+
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) — the `.xcodeproj` is generated from `ios/project.yml`
 - iPhone on iOS 17+ (simulator works too)
-- A Camunda 8 cluster exposing the Orchestration Cluster REST API v2, reachable from the device
+- A Camunda 8 cluster exposing the Orchestration Cluster REST API v2
 
 ## Quick start
 
@@ -36,7 +38,7 @@ xcodegen generate
 open CamundaCompanion.xcodeproj
 ```
 
-Select your team under **Signing & Capabilities**, choose your iPhone as the run destination, and press ⌘R.
+Select your team under **Signing & Capabilities** (the app uses Push Notifications and App Groups), choose your iPhone as the run destination, and press ⌘R.
 
 ## Configuration
 
@@ -45,31 +47,55 @@ Select your team under **Signing & Capabilities**, choose your iPhone as the run
 | Base URL | `http://localhost:8080/v2` | Camunda 8 Run / Docker Compose |
 | | `https://<region-id>.api.camunda.io/<cluster-id>/v2` | Camunda 8 SaaS |
 | | `https://<your-cluster-host>/v2` | Self-managed Helm install |
-| Auth | None / Basic / Bearer | OIDC authorization code + PKCE is milestone M1 |
+| Auth | OIDC / Basic / Bearer / None | OIDC is a public client using the redirect URI `camundacompanion://callback` |
 
-`http://localhost:8080/v2` only works in the simulator — on a physical iPhone `localhost` is the phone itself. Use your Mac's LAN address (and an ATS exception) or point at a deployed cluster.
+For OIDC, set the issuer URL (e.g. `https://<host>/realms/camunda-platform`) and the client ID of a **public** client with the redirect URI above and standard flow enabled.
+
+`http://localhost:8080/v2` only works in the simulator — on a physical iPhone `localhost` is the phone itself. Use your Mac's LAN address or a deployed cluster.
 
 ## Architecture
 
 ```
-ios/CamundaCompanion/
-├── App/            SwiftUI entry point
-├── Models/         Decodable models for the v2 API (topology, user tasks, incidents)
-├── Services/
-│   ├── APIClient     Thin async/await client for Orchestration Cluster REST v2
-│   ├── AppState      Config, auth state and connection check
-│   └── KeychainStore
-└── Views/          Tasks, Incidents, Connection settings
+ios/
+├── CamundaCompanion/         app target (SwiftUI)
+│   ├── App/                  entry point + AppDelegate (notifications)
+│   ├── Models/               v2 API models, OIDC models, JWT helpers, sample data
+│   ├── Services/             APIClient, OIDCClient + PKCE, TokenStore, AppState, PushService, AppLock, LiveActivityController
+│   └── Views/                Connect/Settings, Tasks, Incidents, Lock
+├── CamundaCompanionWidget/   widget extension (WidgetKit + ActivityKit)
+├── Shared/                   App Group snapshot + Live Activity attributes
+└── project.yml
+push-relay/                   Cloudflare Worker: APNs relay + incident poller
+Scripts/make-icon.swift       CoreGraphics icon renderer
+.github/workflows/            ios.yml · assets.yml · release.yml
 ```
 
-Endpoints used:
+Endpoints used: `GET /v2/topology`, `POST /v2/user-tasks/search`, `POST /v2/user-tasks/{userTaskKey}/assignment`, `POST /v2/user-tasks/{userTaskKey}/completion`, `POST /v2/incidents/search`, `POST /v2/incidents/{incidentKey}/resolution`.
 
-- `GET  /v2/topology`
-- `POST /v2/user-tasks/search`
-- `POST /v2/user-tasks/{userTaskKey}/assignment` (`action: CLAIM`)
-- `POST /v2/user-tasks/{userTaskKey}/completion`
-- `POST /v2/incidents/search`
-- `POST /v2/incidents/{incidentKey}/resolution`
+## Push relay (optional)
+
+```sh
+cd push-relay
+npm install
+npx wrangler kv namespace create DEVICES   # paste the id into wrangler.toml
+npx wrangler secret put APNS_KEY_P8        # AuthKey_XXXXXXXXXX.p8 from the Apple Developer portal
+npx wrangler secret put APNS_KEY_ID
+npx wrangler secret put APNS_TEAM_ID
+npx wrangler secret put RELAY_TOKEN
+npx wrangler deploy
+```
+
+Then paste the Worker URL and `RELAY_TOKEN` into **Settings → Push notifications** in the app. Details in [`push-relay/README.md`](push-relay/README.md).
+
+## Continuous integration
+
+- `ios.yml` — regenerates the project and runs an unsigned simulator build for both targets; failure logs are published to `build-errors.txt`.
+- `assets.yml` — renders the app icon (CoreGraphics), boots a 6.9" simulator and commits App Store screenshots to `docs/screenshots/`.
+- `release.yml` — manual: archives and uploads to App Store Connect / TestFlight (needs the secrets listed in [APP_STORE.md](APP_STORE.md)).
+
+## App Store
+
+Submission checklist, metadata and privacy answers live in [APP_STORE.md](APP_STORE.md); the privacy policy is in [PRIVACY.md](PRIVACY.md).
 
 No third-party dependencies. No analytics. This is an unofficial community project and is not affiliated with or endorsed by Camunda.
 
