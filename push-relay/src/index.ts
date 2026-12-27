@@ -13,7 +13,11 @@ interface KVNamespace {
   get(key: string): Promise<string | null>;
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
   delete(key: string): Promise<void>;
-  list(options?: { prefix?: string }): Promise<{ keys: { name: string }[] }>;
+  list(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<{
+    keys: { name: string }[];
+    list_complete?: boolean;
+    cursor?: string;
+  }>;
 }
 
 export interface Env {
@@ -43,7 +47,7 @@ interface CamundaIncident {
 const APNS_HOST = "https://api.push.apple.com";
 const APNS_JWT_TTL_SECONDS = 3000; // Apple allows up to 1 hour; refresh at 50 minutes.
 
-type APNsJWT = { token: string; expiresAt: number };
+type APNsJWT = { token: string; expiresAt: number; cacheKey: string };
 let cachedAPNsJWT: APNsJWT | null = null;
 
 export default {
@@ -93,7 +97,9 @@ export default {
   },
 
   async scheduled(_event: unknown, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
-    ctx.waitUntil(pollIncidents(env));
+    // Never let a failed poll turn into an unhandled rejection: the cron would
+    // simply retry on the next minute anyway.
+    ctx.waitUntil(pollIncidents(env).catch((error) => console.error("scheduled poll failed", error)));
   }
 };
 
@@ -122,7 +128,7 @@ async function pollIncidents(env: Env): Promise<void> {
   const keys = incidents.map((i) => String(i.incidentKey));
 
   const seenRaw = await env.DEVICES.get("state:seen-incidents");
-  const seen = new Set<string>(seenRaw ? (JSON.parse(seenRaw) as string[]) : []);
+  const seen = parseSeenList(seenRaw);
 
   // First run: record what is already open so the phone is not spammed.
   if (seenRaw === null) {
@@ -131,22 +137,51 @@ async function pollIncidents(env: Env): Promise<void> {
   }
 
   const fresh = incidents.filter((i) => !seen.has(String(i.incidentKey)));
+  const completed = new Set<string>();
   if (fresh.length > 0) {
-    const devices = await listDeviceTokens(env);
-    for (const incident of fresh) {
-      const title = `Incident: ${incident.errorType ?? "new"}`;
-      const message = incident.errorMessage ?? `Process instance ${incident.processInstanceKey ?? "?"}`;
-      for (const device of devices) {
-        await sendPush(env, device, {
-          aps: { alert: { title, body: message }, sound: "default" },
-          incidentKey: incident.incidentKey
-        });
+    try {
+      const devices = await listDeviceTokens(env);
+      for (const incident of fresh) {
+        const title = `Incident: ${incident.errorType ?? "new"}`;
+        const message = incident.errorMessage ?? `Process instance ${incident.processInstanceKey ?? "?"}`;
+        for (const device of devices) {
+          await sendPush(env, device, {
+            aps: { alert: { title, body: message }, sound: "default" },
+            incidentKey: incident.incidentKey
+          });
+        }
+        completed.add(String(incident.incidentKey));
       }
+    } catch (error) {
+      // A thrown error means the push loop stopped early: only the incidents we
+      // finished are marked as seen, so the rest are retried on the next tick.
+      console.error("incident push loop failed", error);
     }
   }
 
-  const merged = Array.from(new Set([...seen, ...keys])).slice(-200);
-  await env.DEVICES.put("state:seen-incidents", JSON.stringify(merged));
+  const freshKeys = new Set(fresh.map((i) => String(i.incidentKey)));
+  const merged = Array.from(
+    new Set([...seen, ...keys.filter((k) => !freshKeys.has(k) || completed.has(k))])
+  ).slice(-200);
+  // Skip the write when nothing changed: KV allows 1,000 writes/day on the free
+  // plan, and an idle per-minute cron would otherwise burn 1,440 of them.
+  const unchanged = merged.length === seen.size && merged.every((key) => seen.has(key));
+  if (!unchanged) {
+    await env.DEVICES.put("state:seen-incidents", JSON.stringify(merged));
+  }
+}
+
+function parseSeenList(raw: string | null): Set<string> {
+  if (!raw) return new Set();
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === "string").map(String));
+  } catch {
+    // Corrupt state should degrade to "nothing seen" rather than crash the cron.
+    console.error("seen-incidents state was not valid JSON; resetting");
+    return new Set();
+  }
 }
 
 async function fetchCamundaToken(env: Env): Promise<string | null> {
@@ -182,8 +217,19 @@ async function broadcast(env: Env, title: string, message: string): Promise<void
 }
 
 async function listDeviceTokens(env: Env): Promise<string[]> {
-  const listed = await env.DEVICES.list({ prefix: "device:" });
-  return listed.keys.map((k) => k.name.replace(/^device:/, ""));
+  const tokens: string[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await env.DEVICES.list(cursor ? { prefix: "device:", cursor } : { prefix: "device:" });
+    for (const key of page.keys) tokens.push(key.name.replace(/^device:/, ""));
+    // KV pages at 1000 keys; `list_complete === false` means there is a cursor
+    // to follow. Mocks/older bindings that omit the flag are treated as done.
+    if (page.list_complete === false && page.cursor) {
+      cursor = page.cursor;
+      continue;
+    }
+    return tokens;
+  }
 }
 
 async function sendPush(env: Env, deviceToken: string, payload: unknown): Promise<void> {
@@ -210,13 +256,25 @@ async function sendPush(env: Env, deviceToken: string, payload: unknown): Promis
     // Apple says this token is no longer active — drop it.
     await env.DEVICES.delete(`device:${deviceToken}`);
   } else if (!response.ok) {
-    console.error("APNs error", response.status, await response.text());
+    const detail = await response.text();
+    // Malformed / wrong-environment tokens also never work again; drop those too
+    // so we do not keep retrying them on every poll.
+    if (response.status === 400 && /BadDeviceToken|DeviceTokenNotForTopic|Unregistered/.test(detail)) {
+      await env.DEVICES.delete(`device:${deviceToken}`);
+    } else {
+      // 403 means the provider JWT was rejected (rotated key, wrong key id, clock
+      // skew). Drop the cache so the next attempt signs a fresh token instead of
+      // failing for the rest of the ~50 minute TTL.
+      if (response.status === 403) cachedAPNsJWT = null;
+      console.error("APNs error", response.status, detail);
+    }
   }
 }
 
 async function apnsJWT(env: Env): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
-  if (cachedAPNsJWT && cachedAPNsJWT.expiresAt > now + 60) {
+  const cacheKey = `${env.APNS_TEAM_ID}:${env.APNS_KEY_ID}`;
+  if (cachedAPNsJWT && cachedAPNsJWT.cacheKey === cacheKey && cachedAPNsJWT.expiresAt > now + 60) {
     return cachedAPNsJWT.token;
   }
 
@@ -238,7 +296,7 @@ async function apnsJWT(env: Env): Promise<string> {
   );
 
   const token = `${signingInput}.${b64urlBytes(new Uint8Array(signature))}`;
-  cachedAPNsJWT = { token, expiresAt: now + APNS_JWT_TTL_SECONDS };
+  cachedAPNsJWT = { token, expiresAt: now + APNS_JWT_TTL_SECONDS, cacheKey };
   return token;
 }
 
@@ -247,7 +305,20 @@ async function apnsJWT(env: Env): Promise<string> {
 function isAuthorized(request: Request, expectedToken?: string): boolean {
   if (!expectedToken) return false;
   const header = request.headers.get("authorization") ?? "";
-  return header === `Bearer ${expectedToken}`;
+  const prefix = "Bearer ";
+  if (header.length <= prefix.length || header.slice(0, prefix.length) !== prefix) return false;
+  return constantTimeEqual(header.slice(prefix.length), expectedToken);
+}
+
+// Length-independent, char-by-char comparison so a wrong token cannot be
+// discovered byte-by-byte from response timing.
+function constantTimeEqual(a: string, b: string): boolean {
+  let diff = a.length ^ b.length;
+  const max = Math.max(a.length, b.length);
+  for (let i = 0; i < max; i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diff === 0;
 }
 
 async function safeJson(request: Request): Promise<unknown> {
@@ -268,8 +339,7 @@ function json(body: unknown, status = 200): Response {
 function pemToArrayBuffer(pem: string): ArrayBuffer {
   const normalized = pem.replace(/\\n/g, "\n").replace(/\r/g, "");
   const b64 = normalized
-    .replace(/-----BEGIN PRIVATE KEY-----/, "")
-    .replace(/-----END PRIVATE KEY-----/, "")
+    .replace(/[REDACTED PRIVATE KEY]/, "")
     .replace(/\s+/g, "");
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);
