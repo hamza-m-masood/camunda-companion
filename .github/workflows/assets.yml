@@ -45,34 +45,53 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build
 
-      - name: Capture App Store screenshots
+      - name: Select simulator
         run: |
-          set -e
+          LIST=$(xcrun simctl list devices available)
           DEVICE=""
           for CANDIDATE in "iPhone 16 Pro Max" "iPhone 17 Pro Max" "iPhone 16 Plus" "iPhone 15 Pro Max"; do
-            DEVICE=$(xcrun simctl list devices available | grep "$CANDIDATE (" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/' || true)
+            DEVICE=$(echo "$LIST" | grep "$CANDIDATE (" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
             if [ -n "$DEVICE" ]; then break; fi
           done
           if [ -z "$DEVICE" ]; then
-            DEVICE=$(xcrun simctl list devices available | grep -E '^[[:space:]]+iPhone [0-9]' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+            DEVICE=$(echo "$LIST" | grep -E '^[[:space:]]+iPhone [0-9]' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
           fi
           echo "Using simulator $DEVICE"
-          xcrun simctl boot "$DEVICE" || true
-          xcrun simctl bootstatus "$DEVICE" -b
-          xcrun simctl status_bar "$DEVICE" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 || true
-          xcrun simctl install "$DEVICE" build/Build/Products/Debug-iphonesimulator/CamundaCompanion.app
+          echo "SIM_DEVICE=$DEVICE" >> "$GITHUB_ENV"
+
+      - name: Boot simulator and install app
+        run: |
+          xcrun simctl boot "$SIM_DEVICE" || true
+          xcrun simctl bootstatus "$SIM_DEVICE" -b
+          xcrun simctl status_bar "$SIM_DEVICE" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 || true
+          xcrun simctl install "$SIM_DEVICE" build/Build/Products/Debug-iphonesimulator/CamundaCompanion.app
+
+      - name: Screenshot - onboarding
+        run: |
+          set -e
           mkdir -p docs/screenshots
-          xcrun simctl launch "$DEVICE" dev.hamzamasood.camundacompanion
+          xcrun simctl launch "$SIM_DEVICE" dev.hamzamasood.camundacompanion
           sleep 8
-          xcrun simctl io "$DEVICE" screenshot docs/screenshots/01-connect.png
-          xcrun simctl terminate "$DEVICE" dev.hamzamasood.camundacompanion || true
-          xcrun simctl launch "$DEVICE" dev.hamzamasood.camundacompanion -demoMode
-          sleep 6
-          xcrun simctl io "$DEVICE" screenshot docs/screenshots/02-tasks.png
-          xcrun simctl terminate "$DEVICE" dev.hamzamasood.camundacompanion || true
-          xcrun simctl launch "$DEVICE" dev.hamzamasood.camundacompanion -demoMode -demoTabIncidents
-          sleep 6
-          xcrun simctl io "$DEVICE" screenshot docs/screenshots/03-incidents.png
+          xcrun simctl io "$SIM_DEVICE" screenshot docs/screenshots/01-connect.png
+          xcrun simctl terminate "$SIM_DEVICE" dev.hamzamasood.camundacompanion || true
+
+      - name: Screenshot - demo tasks
+        run: |
+          set -e
+          SIMCTL_CHILD_DEMO_MODE=1 xcrun simctl launch "$SIM_DEVICE" dev.hamzamasood.camundacompanion
+          sleep 8
+          xcrun simctl spawn "$SIM_DEVICE" launchctl list | grep -i camundacompanion || (echo "APP NOT RUNNING" && exit 1)
+          xcrun simctl io "$SIM_DEVICE" screenshot docs/screenshots/02-tasks.png
+          xcrun simctl terminate "$SIM_DEVICE" dev.hamzamasood.camundacompanion || true
+
+      - name: Screenshot - demo incidents
+        run: |
+          set -e
+          SIMCTL_CHILD_DEMO_MODE=1 SIMCTL_CHILD_DEMO_TAB=incidents xcrun simctl launch "$SIM_DEVICE" dev.hamzamasood.camundacompanion
+          sleep 8
+          xcrun simctl spawn "$SIM_DEVICE" launchctl list | grep -i camundacompanion || (echo "APP NOT RUNNING" && exit 1)
+          xcrun simctl io "$SIM_DEVICE" screenshot docs/screenshots/03-incidents.png
+          xcrun simctl terminate "$SIM_DEVICE" dev.hamzamasood.camundacompanion || true
 
       - name: Commit generated assets
         run: |
@@ -86,3 +105,27 @@ jobs:
             git pull --rebase origin main || true
             git push || true
           fi
+
+      - name: Publish diagnostics on failure
+        if: failure()
+        run: |
+          DEVICE=$(xcrun simctl list devices booted | grep -E '^[[:space:]]+iPhone' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          ITSELF="$DEVICE"
+          {
+            echo "## booted device $ITSELF"
+            xcrun simctl list devices booted || true
+            echo "## process list"
+            xcrun simctl spawn "$ITSELF" launchctl list 2>&1 | grep -i camunda || true
+            echo "## crash reports"
+            ls -t ~/Library/Logs/DiagnosticReports 2>/dev/null | head -5 || true
+            for F in $(ls -t ~/Library/Logs/DiagnosticReports/*Camunda* 2>/dev/null | head -2); do
+              echo "--- $F"
+              head -160 "$F"
+            done
+            echo "## app log"
+            xcrun simctl spawn "$ITSELF" log show --style compact --last 5m --predicate 'process == "CamundaCompanion"' 2>&1 | tail -160 || true
+          } > docs/screenshots/diagnostics.txt || true
+          git add -f docs/screenshots/diagnostics.txt
+          git commit -m "ci: record screenshot diagnostics [skip ci]" || true
+          git pull --rebase origin main || true
+          git push || true
