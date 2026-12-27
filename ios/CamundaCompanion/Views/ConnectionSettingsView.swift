@@ -61,7 +61,7 @@ struct ConnectionSettingsView: View {
                         SecureField("Access token", text: $secret)
                     }
                 case .oidc:
-                    Section("OIDC") {
+                    Section {
                         TextField("Issuer URL", text: $oidcIssuer)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -72,6 +72,8 @@ struct ConnectionSettingsView: View {
                         TextField("Scopes", text: $oidcScopes)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                    } header: {
+                        Text("OIDC")
                     } footer: {
                         Text("Public client using authorization code + PKCE (S256). Redirect URI: camundacompanion://callback")
                     }
