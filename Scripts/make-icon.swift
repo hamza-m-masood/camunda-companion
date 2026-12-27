@@ -1,6 +1,13 @@
 #!/usr/bin/env swift
 // Renders the 1024x1024 app icon using CoreGraphics (runs on macOS runners).
 // Usage: swift Scripts/make-icon.swift <output.png>
+//
+// App Store validation rejects an app icon that carries an alpha channel
+// (ITMS-90717) even when every pixel is opaque, because the rule is about the
+// file's colour type, not its appearance. Rendering into an opaque RGBX bitmap
+// (CGImageAlphaInfo.noneSkipLast) keeps the PNG at colour type 2 (truecolour,
+// no alpha). The script verifies the PNG header before exiting so a regression
+// fails CI instead of failing the upload.
 import AppKit
 import CoreGraphics
 import Foundation
@@ -9,17 +16,23 @@ let outputPath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "A
 let size = 1024
 let colorSpace = CGColorSpaceCreateDeviceRGB()
 
-guard let context = CGContext(
-    data: nil,
-    width: size,
-    height: size,
-    bitsPerComponent: 8,
-    bytesPerRow: 0,
-    space: colorSpace,
-    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-) else {
-    fatalError("Could not create bitmap context")
+/// Opaque bitmap: R, G, B plus one unused byte per pixel and no alpha channel.
+func makeOpaqueContext() -> CGContext {
+    guard let context = CGContext(
+        data: nil,
+        width: size,
+        height: size,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+    ) else {
+        fatalError("Could not create bitmap context")
+    }
+    return context
 }
+
+let context = makeOpaqueContext()
 
 // Background: deep navy gradient.
 let gradient = CGGradient(
@@ -80,7 +93,25 @@ context.addLine(to: CGPoint(x: 566, y: 552))
 context.strokePath()
 
 guard let image = context.makeImage() else { fatalError("Could not render image") }
-let rep = NSBitmapImageRep(cgImage: image)
+
+// Flatten into a second opaque context so no alpha channel can survive the
+// trip through NSBitmapImageRep.
+let flattened = makeOpaqueContext()
+flattened.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+guard let flatImage = flattened.makeImage() else { fatalError("Could not flatten image") }
+
+let rep = NSBitmapImageRep(cgImage: flatImage)
 guard let png = rep.representation(using: .png, properties: [:]) else { fatalError("Could not encode PNG") }
 try png.write(to: URL(fileURLWithPath: outputPath))
-print("Wrote \(outputPath) (\(size)x\(size))")
+
+// Verify the PNG IHDR: byte 25 is the colour type (2 = RGB, 6 = RGBA).
+let bytes = [UInt8](png.prefix(26))
+let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+guard bytes.count == 26, Array(bytes[0..<8]) == signature, Array(bytes[12..<16]) == Array("IHDR".utf8) else {
+    fatalError("Wrote \(outputPath) but it is not a PNG with an IHDR chunk")
+}
+let colorType = bytes[25]
+guard colorType == 2 else {
+    fatalError("App icon PNG has colour type \(colorType); expected 2 (RGB, no alpha). Colour type 6 triggers ITMS-90717.")
+}
+print("Wrote \(outputPath) (\(size)x\(size), PNG colour type 2 = RGB, no alpha channel)")
