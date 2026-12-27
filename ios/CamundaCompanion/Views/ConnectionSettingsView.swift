@@ -9,6 +9,9 @@ struct ConnectionSettingsView: View {
     @State private var authMode: AuthMode = .none
     @State private var username = ""
     @State private var secret = ""
+    @State private var oidcIssuer = ""
+    @State private var oidcClientID = ""
+    @State private var oidcScopes = "openid profile"
     @State private var didLoad = false
 
     var body: some View {
@@ -57,10 +60,43 @@ struct ConnectionSettingsView: View {
                     Section("Bearer token") {
                         SecureField("Access token", text: $secret)
                     }
+                case .oidc:
+                    Section("OIDC") {
+                        TextField("Issuer URL", text: $oidcIssuer)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        TextField("Client ID", text: $oidcClientID)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Scopes", text: $oidcScopes)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } footer: {
+                        Text("Public client using authorization code + PKCE (S256). Redirect URI: camundacompanion://callback")
+                    }
                 }
 
                 Section("Status") {
                     statusRow
+                    if authMode == .oidc {
+                        if let account = appState.account {
+                            LabeledContent("Signed in", value: account.label)
+                        }
+                        Button(appState.isSignedIn ? "Sign in again" : "Sign in with OIDC") {
+                            Task { await appState.signInWithOIDC() }
+                        }
+                        if appState.isSignedIn {
+                            Button("Sign out", role: .destructive) {
+                                Task { await appState.signOut() }
+                            }
+                        }
+                        if let authError = appState.authError {
+                            Text(authError)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
+                    }
                     Button("Test connection") {
                         Task { await appState.checkConnection() }
                     }
@@ -70,7 +106,7 @@ struct ConnectionSettingsView: View {
                     Button("Save configuration") { save() }
                         .disabled(baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } footer: {
-                    Text("Credentials are stored in the iOS Keychain and only ever leave this device as the Authorization header sent to your cluster.")
+                    Text("Credentials and tokens are stored in the iOS Keychain and only ever leave this device as the Authorization header sent to your cluster.")
                 }
 
                 if !isOnboarding {
@@ -110,6 +146,9 @@ struct ConnectionSettingsView: View {
         baseURL = appState.config.baseURL
         authMode = appState.config.authMode
         username = appState.config.username
+        oidcIssuer = appState.config.oidcIssuer
+        oidcClientID = appState.config.oidcClientID
+        oidcScopes = appState.config.oidcScopes
     }
 
     private func save() {
@@ -117,7 +156,13 @@ struct ConnectionSettingsView: View {
         newConfig.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         newConfig.authMode = authMode
         newConfig.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        newConfig.oidcIssuer = oidcIssuer.trimmingCharacters(in: .whitespacesAndNewlines)
+        newConfig.oidcClientID = oidcClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        newConfig.oidcScopes = oidcScopes.trimmingCharacters(in: .whitespacesAndNewlines)
         appState.save(config: newConfig, secret: secret)
         secret = ""
+        if newConfig.authMode == .oidc && !appState.isSignedIn {
+            Task { await appState.signInWithOIDC() }
+        }
     }
 }

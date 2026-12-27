@@ -5,6 +5,10 @@ enum KeychainAccount: String {
     case basicUsername
     case basicPassword
     case bearerToken
+    case oidcAccessToken
+    case oidcRefreshToken
+    case oidcIDToken
+    case oidcExpiry
 }
 
 struct KeychainStore {

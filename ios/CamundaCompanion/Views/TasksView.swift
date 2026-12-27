@@ -23,6 +23,9 @@ struct TasksView: View {
                     }
                 }
                 .task { await load() }
+                .onChange(of: appState.tokens) { _, newValue in
+                    if newValue != nil { Task { await load() } }
+                }
         }
     }
 
@@ -30,6 +33,14 @@ struct TasksView: View {
     private var content: some View {
         if isLoading && tasks.isEmpty {
             ProgressView("Loading tasks…")
+        } else if appState.config.authMode == .oidc && appState.tokens == nil {
+            VStack(spacing: 16) {
+                ContentUnavailableView("Not signed in", systemImage: "person.crop.circle.badge.exclamationmark", description: Text("Sign in with OIDC to load your tasks."))
+                Button("Sign in") {
+                    Task { await appState.signInWithOIDC() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
         } else if let errorMessage, tasks.isEmpty {
             ContentUnavailableView("Can't load tasks", systemImage: "wifi.exclamationmark", description: Text(errorMessage))
         } else if tasks.isEmpty {
@@ -64,7 +75,17 @@ struct TasksView: View {
 
     @MainActor
     private func load() async {
-        guard let client = appState.makeClient() else {
+        if appState.isDemo {
+            tasks = SampleData.tasks
+            errorMessage = nil
+            return
+        }
+        if appState.config.authMode == .oidc && appState.tokens == nil {
+            tasks = []
+            errorMessage = nil
+            return
+        }
+        guard let client = await appState.authorizedClient() else {
             errorMessage = "Invalid base URL"
             return
         }
@@ -80,7 +101,7 @@ struct TasksView: View {
 
     @MainActor
     private func claim(_ task: UserTask) async {
-        guard let client = appState.makeClient() else { return }
+        guard let client = await appState.authorizedClient() else { return }
         busyKey = task.userTaskKey
         defer { busyKey = nil }
         do {
@@ -93,7 +114,7 @@ struct TasksView: View {
 
     @MainActor
     private func complete(_ task: UserTask) async {
-        guard let client = appState.makeClient() else { return }
+        guard let client = await appState.authorizedClient() else { return }
         busyKey = task.userTaskKey
         defer { busyKey = nil }
         do {
