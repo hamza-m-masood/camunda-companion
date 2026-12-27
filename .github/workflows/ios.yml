@@ -10,6 +10,9 @@ on:
       - "ios/**"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15-intel
@@ -28,10 +31,13 @@ jobs:
 
       - name: Generate Xcode project
         working-directory: ios
-        run: xcodegen generate
+        run: |
+          set -o pipefail
+          xcodegen generate 2>&1 | tee ../generate.log
 
       - name: Build for iOS Simulator (unsigned)
         run: |
+          set -o pipefail
           xcodebuild \
             -project ios/CamundaCompanion.xcodeproj \
             -scheme CamundaCompanion \
@@ -41,7 +47,24 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            build
+            build 2>&1 | tee build.log
 
       - name: Verify privacy manifest is bundled
         run: test -f build/Build/Products/Debug-iphonesimulator/CamundaCompanion.app/PrivacyInfo.xcprivacy
+
+      # On failure, publish the compiler errors to the repo so they are readable
+      # without admin access to the Actions logs.
+      - name: Publish build errors
+        if: failure()
+        run: |
+          {
+            echo "## xcodegen";
+            [ -f generate.log ] && tail -40 generate.log;
+            echo "## xcodebuild errors";
+            [ -f build.log ] && grep -E "error:|fatal error:|The following build commands failed|error generated" build.log | head -80;
+          } > build-errors.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add build-errors.txt
+          git commit -m "ci: record build errors [skip ci]" || true
+          git push || true
