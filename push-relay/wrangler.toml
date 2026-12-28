@@ -30,5 +30,6 @@ APNS_TOPIC = "dev.hamzamasood.camundacompanion"
 #   APNS_TEAM_ID           your Apple Developer team id (required)
 #   RELAY_TOKEN            secret the app sends when registering its device token (required)
 #   WEBHOOK_TOKEN          secret for POST /webhook; omit to disable the route (optional)
+#   APPROVAL_API_TOKEN     agent-facing token for POST /approvals; omit to disable creation (optional)
 #   CAMUNDA_CLIENT_ID      OIDC client id with access to the cluster (optional)
 #   CAMUNDA_CLIENT_SECRET  matching client secret (optional)

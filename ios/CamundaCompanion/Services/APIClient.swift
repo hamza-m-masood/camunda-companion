@@ -121,6 +121,17 @@ final class APIClient {
         try await postIgnoringResponse("incidents/\(key)/resolution", body: body)
     }
 
+    /// `GET /user-tasks/{userTaskKey}/form` — operation `getUserTaskForm` (Camunda 8.8+).
+    /// Returns the linked Camunda Form, or `nil` when the task has no linked form (HTTP 204).
+    /// Embedded forms are not supported by the API.
+    func form(forUserTask key: Int64) async throws -> CamundaForm? {
+        let data = try await send(makeRequest(method: "GET", path: "user-tasks/\(key)/form", body: nil))
+        guard !data.isEmpty else { return nil }
+        let result = try JSONDecoder().decode(FormResult.self, from: data)
+        guard let schemaData = result.schema.data(using: .utf8) else { return nil }
+        return try JSONDecoder().decode(CamundaForm.self, from: schemaData)
+    }
+
     // MARK: - Transport
 
     private func makeRequest(method: String, path: String, body: [String: Any]?) throws -> URLRequest {

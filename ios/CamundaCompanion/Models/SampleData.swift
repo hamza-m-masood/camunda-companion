@@ -69,4 +69,81 @@ enum SampleData {
             jobKey: 2251799813685288
         )
     ]
+
+    /// Bundled sample delegation requests shown in demo mode (dates are relative to launch).
+    static let approvals: [ApprovalRequest] = {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return [
+            ApprovalRequest(
+                id: "demo-1001",
+                title: "Deploy payments-api v2.4.1 to production",
+                agentName: "release-agent",
+                agentId: "agent:release@ci",
+                resource: "kubernetes/prod/payments-api",
+                scopes: ["deploy:write", "rollback"],
+                justification: "Release 2.4.1 passed staging smoke tests and is inside the change window.",
+                bindingCode: "K7-QX2",
+                durationMinutes: 30,
+                requestedAt: iso.string(from: now),
+                expiresAt: iso.string(from: now.addingTimeInterval(1800)),
+                status: "pending",
+                decidedAt: nil,
+                decidedBy: nil,
+                denyReason: nil
+            ),
+            ApprovalRequest(
+                id: "demo-1002",
+                title: "Read customer invoices for Q4 reconciliation",
+                agentName: "finance-recon-agent",
+                agentId: "agent:finance-recon",
+                resource: "api.finance.internal/invoices",
+                scopes: ["invoices:read"],
+                justification: "Monthly reconciliation run; read-only for 90 days of invoices.",
+                bindingCode: "M3-88T",
+                durationMinutes: 15,
+                requestedAt: iso.string(from: now.addingTimeInterval(-240)),
+                expiresAt: iso.string(from: now.addingTimeInterval(660)),
+                status: "pending",
+                decidedAt: nil,
+                decidedBy: nil,
+                denyReason: nil
+            ),
+            ApprovalRequest(
+                id: "demo-1003",
+                title: "Refund order #48213 ($120.00)",
+                agentName: "support-agent",
+                agentId: "agent:support-bot",
+                resource: "shopify/stores/eu/orders",
+                scopes: ["orders:write", "refunds:create"],
+                justification: "Customer reported a duplicate charge; evidence attached in ticket #48213.",
+                bindingCode: "R9-4LM",
+                durationMinutes: 10,
+                requestedAt: iso.string(from: now.addingTimeInterval(-3600)),
+                expiresAt: iso.string(from: now.addingTimeInterval(-3000)),
+                status: "approved",
+                decidedAt: iso.string(from: now.addingTimeInterval(-3540)),
+                decidedBy: "hamza",
+                denyReason: nil
+            ),
+            ApprovalRequest(
+                id: "demo-1004",
+                title: "Email 312 stale leads a re-engagement offer",
+                agentName: "growth-agent",
+                agentId: "agent:growth",
+                resource: "crm/lists/stale-leads",
+                scopes: ["email:send", "crm:read"],
+                justification: "Q1 campaign to leads untouched for 12 months.",
+                bindingCode: "B2-77V",
+                durationMinutes: 20,
+                requestedAt: iso.string(from: now.addingTimeInterval(-7200)),
+                expiresAt: iso.string(from: now.addingTimeInterval(-6500)),
+                status: "denied",
+                decidedAt: iso.string(from: now.addingTimeInterval(-7000)),
+                decidedBy: "hamza",
+                denyReason: "Needs marketing sign-off and opt-out review first."
+            )
+        ]
+    }()
 }

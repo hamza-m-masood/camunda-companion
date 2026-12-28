@@ -57,7 +57,7 @@ struct TasksView: View {
                     isDemo: appState.showsDemo,
                     onClaim: { Task { await claim(current) } },
                     onUnassign: { Task { await unassign(current) } },
-                    onComplete: { Task { await complete(current) } }
+                    onComplete: { variables in Task { await complete(current, variables: variables) } }
                 )
             }
         }
@@ -319,13 +319,13 @@ struct TasksView: View {
     }
 
     @MainActor
-    private func complete(_ task: UserTask) async {
+    private func complete(_ task: UserTask, variables: [String: Any] = [:]) async {
         guard !appState.showsDemo else { return }
         guard let client = await appState.authorizedClient() else { return }
         busyKey = task.userTaskKey
         defer { busyKey = nil }
         do {
-            try await client.completeUserTask(key: task.userTaskKey)
+            try await client.completeUserTask(key: task.userTaskKey, variables: variables)
             if selectedTask?.userTaskKey == task.userTaskKey {
                 selectedTask = nil
             }

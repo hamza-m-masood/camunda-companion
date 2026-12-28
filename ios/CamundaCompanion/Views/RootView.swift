@@ -108,32 +108,53 @@ struct MainTabView: View {
 
     var body: some View {
         TabView(selection: $selection) {
+            ApprovalsView()
+                .tabItem { Label("Approvals", systemImage: "checkmark.shield") }
+                .tag(0)
             TasksView()
                 .tabItem { Label("Tasks", systemImage: "checklist") }
-                .tag(0)
+                .tag(1)
             IncidentsView()
                 .tabItem { Label("Incidents", systemImage: "exclamationmark.triangle") }
-                .tag(1)
+                .tag(2)
             ConnectionSettingsView(isOnboarding: false)
                 .tabItem { Label("Settings", systemImage: "gearshape") }
-                .tag(2)
+                .tag(3)
         }
         .tint(Brand.orange)
+        .onReceive(NotificationCenter.default.publisher(for: .openApprovalsTab)) { _ in
+            selection = 0
+        }
         .onReceive(NotificationCenter.default.publisher(for: .openIncidentsTab)) { _ in
-            selection = 1
+            selection = 2
         }
         .onChange(of: appState.requestedTab) { _, tab in
-            if let tab = tab {
-                selection = tab
+            if let tab {
+                selection = min(max(tab, 0), 3)
                 appState.requestedTab = nil
             }
         }
     }
 
+    /// Tab tags are Approvals 0, Tasks 1, Incidents 2, Settings 3. Screenshot
+    /// runs pick a tab through `DEMO_TAB`, and the `-demoTab…` launch arguments
+    /// stay supported for automation.
     private static func initialSelection() -> Int {
-        if ProcessInfo.processInfo.environment["DEMO_TAB"] == "incidents" {
-            return 1
+        if let demo = ProcessInfo.processInfo.environment["DEMO_TAB"] {
+            switch demo {
+            case "approvals":
+                return 0
+            case "tasks":
+                return 1
+            case "incidents":
+                return 2
+            default:
+                break
+            }
         }
-        return ProcessInfo.processInfo.arguments.contains("-demoTabIncidents") ? 1 : 0
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-demoTabTasks") { return 1 }
+        if arguments.contains("-demoTabIncidents") { return 2 }
+        return 0
     }
 }

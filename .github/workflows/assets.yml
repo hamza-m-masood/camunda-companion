@@ -83,13 +83,22 @@ jobs:
           xcrun simctl io "$SIM_DEVICE" screenshot docs/screenshots/01-connect.png
           xcrun simctl terminate "$SIM_DEVICE" dev.hamzamasood.camundacompanion || true
 
-      - name: Screenshot - demo tasks
+      - name: Screenshot - demo approvals
         run: |
           set -e
           SIMCTL_CHILD_DEMO_MODE=1 xcrun simctl launch "$SIM_DEVICE" dev.hamzamasood.camundacompanion
           sleep 10
           xcrun simctl spawn "$SIM_DEVICE" launchctl list | grep -i camundacompanion || (echo "APP NOT RUNNING" && exit 1)
-          xcrun simctl io "$SIM_DEVICE" screenshot docs/screenshots/02-tasks.png
+          xcrun simctl io "$SIM_DEVICE" screenshot docs/screenshots/02-approvals.png
+          xcrun simctl terminate "$SIM_DEVICE" dev.hamzamasood.camundacompanion || true
+
+      - name: Screenshot - demo tasks
+        run: |
+          set -e
+          SIMCTL_CHILD_DEMO_MODE=1 SIMCTL_CHILD_DEMO_TAB=tasks xcrun simctl launch "$SIM_DEVICE" dev.hamzamasood.camundacompanion
+          sleep 10
+          xcrun simctl spawn "$SIM_DEVICE" launchctl list | grep -i camundacompanion || (echo "APP NOT RUNNING" && exit 1)
+          xcrun simctl io "$SIM_DEVICE" screenshot docs/screenshots/03-tasks.png
           xcrun simctl terminate "$SIM_DEVICE" dev.hamzamasood.camundacompanion || true
 
       - name: Screenshot - demo incidents
@@ -98,7 +107,7 @@ jobs:
           SIMCTL_CHILD_DEMO_MODE=1 SIMCTL_CHILD_DEMO_TAB=incidents xcrun simctl launch "$SIM_DEVICE" dev.hamzamasood.camundacompanion
           sleep 10
           xcrun simctl spawn "$SIM_DEVICE" launchctl list | grep -i camundacompanion || (echo "APP NOT RUNNING" && exit 1)
-          xcrun simctl io "$SIM_DEVICE" screenshot docs/screenshots/03-incidents.png
+          xcrun simctl io "$SIM_DEVICE" screenshot docs/screenshots/04-incidents.png
           xcrun simctl terminate "$SIM_DEVICE" dev.hamzamasood.camundacompanion || true
 
       # A blank white launch screen (or a shot taken before the first frame)
@@ -125,7 +134,7 @@ jobs:
                   bad.append(path)
           if bad:
               print("Blank, uniform or wrong-size screenshots:", ", ".join(bad))
-              print("Re-run the workflow; if 02-tasks.png is blank the app is still on the launch screen when the shot is taken.")
+              print("Re-run the workflow; if 02-approvals.png is blank the app is still on the launch screen when the shot is taken.")
               sys.exit(1)
           PY
 
