@@ -99,8 +99,10 @@ jobs:
       - name: Verify screenshots are not blank
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet pillow
-          python3 - <<'PY'
+          # Pillow goes into a throwaway venv: Homebrew's python3 is PEP 668 managed.
+          python3 -m venv /tmp/pil-venv
+          /tmp/pil-venv/bin/pip install --quiet pillow
+          /tmp/pil-venv/bin/python - <<'PY'
           from PIL import Image, ImageStat
           import glob, sys
           bad = []
