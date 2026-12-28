@@ -39,7 +39,7 @@ jobs:
       # channel, even when every pixel is opaque. Fail here rather than at upload.
       - name: Verify app icon has no alpha channel
         run: |
-          python3 -c "import sys; d=open('ios/CamundaCompanion/Assets.xcassets/AppIcon.appiconset/AppIcon.png','rb').read(26); print('AppIcon PNG colour type:', d[25]); sys.exit(0 if d[25]==2 else 'AppIcon.png must be colour type 2 (RGB, no alpha) - regenerate with Scripts/make-icon.swift')"
+          python3 -c "import sys; d=open('ios/CamundaCompanion/Assets.xcassets/AppIcon.appiconset/AppIcon.png','rb').read(26); print('AppIcon PNG colour type:', d[25]); sys.exit(0 if d[25]==2 else 'AppIcon.png must be colour type 2 (RGB, no alpha) - regenerate with Scripts/make-brand-assets.py')"
 
       - name: Verify generated Info.plist versions are variable-driven
         run: |
@@ -60,6 +60,32 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build 2>&1 | tee build.log
 
+      # Unit tests are hosted in the app, so they need a concrete simulator
+      # destination rather than `generic/platform=iOS Simulator`. Resolve a UDID
+      # from simctl (prefer iPhone 16, else the first numbered iPhone) instead of
+      # hard-coding a device name that may not exist on the runner image.
+      - name: Run unit tests
+        run: |
+          set -o pipefail
+          DEVICE="$(xcrun simctl list devices available | grep -E '^[[:space:]]+iPhone 16' | head -n 1 | awk -F'[()]' '{print $2}' || true)"
+          if [ -z "$DEVICE" ]; then
+            DEVICE="$(xcrun simctl list devices available | grep -E '^[[:space:]]+iPhone [0-9]' | head -n 1 | awk -F'[()]' '{print $2}' || true)"
+          fi
+          if [ -z "$DEVICE" ]; then
+            echo "No available iPhone simulator found"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "Running unit tests on simulator $DEVICE"
+          xcodebuild test \
+            -project ios/CamundaCompanion.xcodeproj \
+            -scheme CamundaCompanion \
+            -destination "platform=iOS Simulator,id=$DEVICE" \
+            -derivedDataPath build-tests \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee test.log
+
       - name: Verify privacy manifests are bundled
         run: |
           test -f build/Build/Products/Debug-iphonesimulator/CamundaCompanion.app/PrivacyInfo.xcprivacy
@@ -75,6 +101,8 @@ jobs:
             [ -f generate.log ] && tail -40 generate.log || true
             echo "## xcodebuild errors"
             [ -f build.log ] && grep -E "error:|fatal error:|The following build commands failed|error generated" build.log | head -80 || true
+            echo "## test errors"
+            [ -f test.log ] && grep -E "error:|failed|Test Case.*failed|The following build commands failed" test.log | head -80 || true
           } > build-errors.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

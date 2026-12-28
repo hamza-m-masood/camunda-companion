@@ -33,6 +33,9 @@ export interface Env {
   CAMUNDA_CLIENT_ID?: string;
   CAMUNDA_CLIENT_SECRET?: string;
   CAMUNDA_AUDIENCE?: string;
+  CAMUNDA_TIMEOUT_MS?: string | number;
+  APNS_TIMEOUT_MS?: string | number;
+  PUSH_CAP?: string | number;
 }
 
 interface CamundaIncident {
@@ -46,6 +49,15 @@ interface CamundaIncident {
 
 const APNS_HOST = "https://api.push.apple.com";
 const APNS_JWT_TTL_SECONDS = 3000; // Apple allows up to 1 hour; refresh at 50 minutes.
+
+// Workers has no default fetch timeout — a hung upstream would otherwise keep
+// the cron invocation alive until the platform kills it and lose the tick.
+const DEFAULT_FETCH_TIMEOUT_MS = 8000;
+
+// Workers' free plan allows 50 subrequests per invocation. A poll spends 2 on
+// Camunda (token + search), so cap APNs sends to leave headroom and defer the
+// rest to the next tick instead of failing the whole run.
+const MAX_PUSHES_PER_RUN = 40;
 
 type APNsJWT = { token: string; expiresAt: number; cacheKey: string };
 let cachedAPNsJWT: APNsJWT | null = null;
@@ -109,22 +121,33 @@ async function pollIncidents(env: Env): Promise<void> {
   if (!env.CAMUNDA_BASE_URL || !env.CAMUNDA_TOKEN_URL || !env.CAMUNDA_CLIENT_ID || !env.CAMUNDA_CLIENT_SECRET) {
     return;
   }
-  const token = await fetchCamundaToken(env);
-  if (!token) return;
 
-  const base = env.CAMUNDA_BASE_URL.replace(/\/+$/, "");
-  const response = await fetch(`${base}/incidents/search`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ filter: { state: "ACTIVE" }, page: { limit: 20 } })
-  });
-  if (!response.ok) {
-    console.error("incident search failed", response.status, await response.text());
+  let incidents: CamundaIncident[];
+  try {
+    const token = await fetchCamundaToken(env);
+    if (!token) return;
+
+    const base = env.CAMUNDA_BASE_URL.replace(/\/+$/, "");
+    const response = await fetch(`${base}/incidents/search`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ filter: { state: "ACTIVE" }, page: { limit: 20 } }),
+      signal: AbortSignal.timeout(camundaTimeoutMs(env))
+    });
+    if (!response.ok) {
+      console.error("incident search failed", response.status, await response.text());
+      return;
+    }
+
+    const data = (await response.json()) as { items?: CamundaIncident[] };
+    incidents = data.items ?? [];
+  } catch (error) {
+    // Timeouts and network failures land here: log and leave the seen state
+    // untouched so the next tick retries the poll from scratch.
+    console.error("camunda poll failed", error);
     return;
   }
 
-  const data = (await response.json()) as { items?: CamundaIncident[] };
-  const incidents = data.items ?? [];
   const keys = incidents.map((i) => String(i.incidentKey));
 
   const seenRaw = await env.DEVICES.get("state:seen-incidents");
@@ -139,16 +162,26 @@ async function pollIncidents(env: Env): Promise<void> {
   const fresh = incidents.filter((i) => !seen.has(String(i.incidentKey)));
   const completed = new Set<string>();
   if (fresh.length > 0) {
+    const cap = maxPushesPerRun(env);
+    let pushes = 0;
     try {
       const devices = await listDeviceTokens(env);
-      for (const incident of fresh) {
+      incidentLoop: for (const incident of fresh) {
         const title = `Incident: ${incident.errorType ?? "new"}`;
         const message = incident.errorMessage ?? `Process instance ${incident.processInstanceKey ?? "?"}`;
         for (const device of devices) {
+          if (pushes >= cap) {
+            // Out of push budget: stop sending and leave this incident (and
+            // all later ones) out of `completed`, so they stay unseen and are
+            // retried on the next tick. Reuses the completed-set merge below.
+            console.warn("push cap reached; deferring remaining incidents to the next tick", cap);
+            break incidentLoop;
+          }
           await sendPush(env, device, {
             aps: { alert: { title, body: message }, sound: "default" },
             incidentKey: incident.incidentKey
           });
+          pushes++;
         }
         completed.add(String(incident.incidentKey));
       }
@@ -195,7 +228,8 @@ async function fetchCamundaToken(env: Env): Promise<string | null> {
   const response = await fetch(env.CAMUNDA_TOKEN_URL ?? "", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams(params)
+    body: new URLSearchParams(params),
+    signal: AbortSignal.timeout(camundaTimeoutMs(env))
   });
   if (!response.ok) {
     console.error("camunda token request failed", response.status, await response.text());
@@ -209,10 +243,22 @@ async function fetchCamundaToken(env: Env): Promise<string | null> {
 
 async function broadcast(env: Env, title: string, message: string): Promise<void> {
   const devices = await listDeviceTokens(env);
+  // Webhooks share the same generous per-invocation cap as polling: the free
+  // plan only allows 50 subrequests per invocation, so an uncapped fan-out to
+  // many devices would fail partway through. There is no retry state for
+  // webhooks (unlike incidents), so devices past the cap are skipped; raise
+  // PUSH_CAP on a paid plan if you need a larger broadcast.
+  const cap = maxPushesPerRun(env);
+  let pushes = 0;
   for (const device of devices) {
+    if (pushes >= cap) {
+      console.warn("webhook push cap reached; dropping remaining devices", cap);
+      break;
+    }
     await sendPush(env, device, {
       aps: { alert: { title, body: message }, sound: "default" }
     });
+    pushes++;
   }
 }
 
@@ -249,7 +295,8 @@ async function sendPush(env: Env, deviceToken: string, payload: unknown): Promis
       "apns-push-type": "alert",
       "apns-priority": "10"
     },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(apnsTimeoutMs(env))
   });
 
   if (response.status === 410) {
@@ -301,6 +348,27 @@ async function apnsJWT(env: Env): Promise<string> {
 }
 
 // MARK: - Helpers
+
+// Env vars arrive as strings from wrangler.toml / secrets, but tests may pass
+// numbers. Anything missing, empty, non-numeric, or non-positive falls back to
+// the compile-time default.
+function positiveNumber(raw: string | number | undefined, fallback: number): number {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.max(1, Math.floor(parsed)) : fallback;
+}
+
+function camundaTimeoutMs(env: Env): number {
+  return positiveNumber(env.CAMUNDA_TIMEOUT_MS, DEFAULT_FETCH_TIMEOUT_MS);
+}
+
+function apnsTimeoutMs(env: Env): number {
+  return positiveNumber(env.APNS_TIMEOUT_MS, DEFAULT_FETCH_TIMEOUT_MS);
+}
+
+function maxPushesPerRun(env: Env): number {
+  return positiveNumber(env.PUSH_CAP, MAX_PUSHES_PER_RUN);
+}
 
 function isAuthorized(request: Request, expectedToken?: string): boolean {
   if (!expectedToken) return false;

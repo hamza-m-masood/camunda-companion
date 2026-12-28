@@ -105,12 +105,31 @@ targets:
         com.apple.security.application-groups:
           - group.dev.hamzamasood.camundacompanion
 
+  CamundaCompanionTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: CamundaCompanionTests
+    dependencies:
+      - target: CamundaCompanion
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.hamzamasood.camundacompanion.tests
+        # Without a generated Info.plist the test bundle has none and code
+        # signing fails ("Cannot code sign because the target does not have an
+        # Info.plist file and one is not being generated automatically").
+        GENERATE_INFOPLIST_FILE: YES
+
 schemes:
   CamundaCompanion:
     build:
       targets:
         CamundaCompanion: all
         CamundaCompanionWidget: all
+    test:
+      config: Debug
+      targets:
+        - CamundaCompanionTests
     run:
       config: Debug
     archive:

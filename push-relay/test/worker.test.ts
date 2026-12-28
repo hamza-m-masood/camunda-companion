@@ -90,6 +90,7 @@ interface Recorded {
   method: string;
   headers: Record<string, string>;
   body: string;
+  signal: AbortSignal | null;
 }
 
 type Responder = (request: Recorded) => Response | Promise<Response>;
@@ -133,14 +134,43 @@ globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
   if (typeof init.body === "string") body = init.body;
   else if (init.body instanceof URLSearchParams) body = init.body.toString();
 
+  const signal = init.signal ?? null;
   const recorded: Recorded = {
     url,
     method: (init.method ?? "GET").toUpperCase(),
     headers,
-    body
+    body,
+    signal
   };
   calls.push(recorded);
-  return (responder ?? defaultResponder)(recorded);
+
+  const abortError = (): Error => {
+    const error = new Error("The operation was aborted");
+    error.name = "AbortError";
+    return error;
+  };
+  if (signal?.aborted) throw abortError();
+
+  // Wrap the responder so a hanging promise (a simulated upstream that never
+  // responds) rejects as soon as the request's AbortSignal fires. The worker
+  // passes AbortSignal.timeout(...), so a real timer drives the abort.
+  const pending = Promise.resolve().then(() => (responder ?? defaultResponder)(recorded));
+  if (!signal) return pending;
+
+  return await new Promise<Response>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    pending.then(
+      (response) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(response);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      }
+    );
+  });
 }) as typeof fetch;
 
 // ---------------------------------------------------------------------------
@@ -690,6 +720,192 @@ test("cron recovers when the seen state is corrupt JSON", async () => {
   // (better a duplicate alert than a dead cron), and the state is rewritten.
   assert.equal(apnsCalls().length, 1);
   assert.deepEqual(JSON.parse((await env.DEVICES.get("state:seen-incidents")) as string), ["1"]);
+});
+
+// ---------------------------------------------------------------------------
+// Fetch timeouts and per-run push cap
+// ---------------------------------------------------------------------------
+
+test("cron aborts a hanging Camunda token request and leaves state untouched", async () => {
+  reset();
+  const env = makeEnv({ CAMUNDA_TIMEOUT_MS: 20 });
+  registerDevices(env, 1);
+  env.DEVICES.store.set("state:seen-incidents", JSON.stringify(["1"]));
+  incidents = [{ incidentKey: 2, errorType: "X", errorMessage: "y" }];
+  responder = (request) => {
+    if (request.url === CAMUNDA_TOKEN_URL) return new Promise<Response>(() => {});
+    return defaultResponder(request);
+  };
+
+  await runCron(env); // must resolve once the token request times out
+
+  assert.equal(calls.length, 1, "must not proceed to incidents/search");
+  assert.equal(calls[0].url, CAMUNDA_TOKEN_URL);
+  assert.ok(calls[0].signal instanceof AbortSignal, "token fetch must carry an AbortSignal");
+  assert.equal(calls[0].signal?.aborted, true, "timeout must abort the hung token request");
+  assert.equal(apnsCalls().length, 0);
+  assert.deepEqual(JSON.parse((await env.DEVICES.get("state:seen-incidents")) as string), ["1"]);
+});
+
+test("cron aborts a hanging incidents/search request and leaves state untouched", async () => {
+  reset();
+  const env = makeEnv({ CAMUNDA_TIMEOUT_MS: 20 });
+  registerDevices(env, 1);
+  env.DEVICES.store.set("state:seen-incidents", JSON.stringify(["1"]));
+  incidents = [{ incidentKey: 2, errorType: "X", errorMessage: "y" }];
+  responder = (request) => {
+    if (request.url.endsWith("/incidents/search")) return new Promise<Response>(() => {});
+    return defaultResponder(request);
+  };
+
+  await runCron(env);
+
+  assert.equal(calls.length, 2, "token then search, nothing after the timeout");
+  const search = calls[1];
+  assert.ok(search.signal instanceof AbortSignal, "search fetch must carry an AbortSignal");
+  assert.equal(search.signal?.aborted, true, "timeout must abort the hung search request");
+  assert.equal(apnsCalls().length, 0);
+  assert.deepEqual(JSON.parse((await env.DEVICES.get("state:seen-incidents")) as string), ["1"]);
+});
+
+test("cron aborts a hanging APNs push and retries the incident on the next tick", async () => {
+  reset();
+  const env = makeEnv({ APNS_TIMEOUT_MS: 20 });
+  registerDevices(env, 1);
+  env.DEVICES.store.set("state:seen-incidents", JSON.stringify(["1"]));
+  incidents = [{ incidentKey: 2, errorType: "TIMEOUT", errorMessage: "hung push" }];
+  responder = (request) => {
+    if (request.url.startsWith("https://api.push.apple.com/")) return new Promise<Response>(() => {});
+    return defaultResponder(request);
+  };
+
+  await runCron(env);
+
+  const timedOut = apnsCalls();
+  assert.equal(timedOut.length, 1);
+  assert.ok(timedOut[0].signal instanceof AbortSignal, "APNs push must carry an AbortSignal");
+  assert.equal(timedOut[0].signal?.aborted, true, "timeout must abort the hung push");
+  // Not delivered => must stay unseen and be retried on the next tick.
+  assert.deepEqual(JSON.parse((await env.DEVICES.get("state:seen-incidents")) as string), ["1"]);
+
+  responder = null;
+  calls = [];
+  await runCron(env);
+  assert.equal(apnsCalls().length, 1, "undelivered incident is retried after the timeout");
+  assert.deepEqual(JSON.parse((await env.DEVICES.get("state:seen-incidents")) as string), ["1", "2"]);
+});
+
+test("outbound fetches carry timeout signals by default", async () => {
+  reset();
+  const env = makeEnv();
+  registerDevices(env, 1);
+  incidents = [{ incidentKey: 1, errorType: "X", errorMessage: "baseline" }];
+  await runCron(env); // first run only records the baseline
+
+  calls = [];
+  incidents.push({ incidentKey: 2, errorType: "X", errorMessage: "fresh" });
+  await runCron(env);
+
+  const tokenCall = calls.find((c) => c.url === CAMUNDA_TOKEN_URL);
+  const searchCall = calls.find((c) => c.url.endsWith("/incidents/search"));
+  const pushCall = apnsCalls()[0];
+  for (const call of [tokenCall, searchCall, pushCall]) {
+    assert.ok(call, "expected token, search and push fetches");
+    assert.ok(call!.signal instanceof AbortSignal, `${call!.url} must carry an AbortSignal`);
+    assert.equal(call!.signal?.aborted, false, "signal must not be aborted on a normal call");
+  }
+});
+
+test("cron caps a poll at 40 APNs pushes and drains the backlog across ticks", async () => {
+  reset();
+  const env = makeEnv();
+  registerDevices(env, 1);
+  env.DEVICES.store.set("state:seen-incidents", JSON.stringify(["0"]));
+  incidents = Array.from({ length: 45 }, (_, i) => ({
+    incidentKey: 1000 + i,
+    errorType: "FLOOD",
+    errorMessage: `incident ${i}`
+  }));
+
+  await runCron(env);
+
+  const firstPushes = apnsCalls();
+  assert.equal(firstPushes.length, 40, "exactly MAX_PUSHES_PER_RUN individual APNs sends");
+  assert.deepEqual(
+    firstPushes.map((p) => JSON.parse(p.body).incidentKey),
+    Array.from({ length: 40 }, (_, i) => 1000 + i)
+  );
+
+  const seenAfterFirst = JSON.parse((await env.DEVICES.get("state:seen-incidents")) as string) as string[];
+  assert.equal(seenAfterFirst.length, 41, "baseline + 40 completed incidents");
+  assert.equal(seenAfterFirst[0], "0");
+  for (let key = 1000; key < 1040; key++) {
+    assert.ok(seenAfterFirst.includes(String(key)), `${key} was pushed and must be seen`);
+  }
+  for (let key = 1040; key < 1045; key++) {
+    assert.equal(seenAfterFirst.includes(String(key)), false, `${key} was not sent and must stay unseen`);
+  }
+
+  // Next tick pushes only the remaining 5, then everything is seen.
+  calls = [];
+  await runCron(env);
+  assert.equal(apnsCalls().length, 5, "the 5 deferred incidents are sent on the following tick");
+  assert.deepEqual(
+    apnsCalls().map((p) => JSON.parse(p.body).incidentKey),
+    [1040, 1041, 1042, 1043, 1044]
+  );
+  const seenAfterSecond = JSON.parse((await env.DEVICES.get("state:seen-incidents")) as string) as string[];
+  assert.equal(seenAfterSecond.length, 46);
+  for (let key = 1000; key < 1045; key++) {
+    assert.ok(seenAfterSecond.includes(String(key)));
+  }
+
+  // Backlog is empty: a third tick sends nothing.
+  calls = [];
+  await runCron(env);
+  assert.equal(apnsCalls().length, 0);
+});
+
+test("PUSH_CAP overrides the per-run push cap", async () => {
+  reset();
+  const env = makeEnv({ PUSH_CAP: "2" });
+  registerDevices(env, 1);
+  env.DEVICES.store.set("state:seen-incidents", JSON.stringify(["0"]));
+  incidents = Array.from({ length: 5 }, (_, i) => ({
+    incidentKey: 50 + i,
+    errorType: "X",
+    errorMessage: `incident ${i}`
+  }));
+
+  await runCron(env);
+  assert.equal(apnsCalls().length, 2);
+  assert.deepEqual(JSON.parse((await env.DEVICES.get("state:seen-incidents")) as string), ["0", "50", "51"]);
+
+  calls = [];
+  await runCron(env);
+  assert.equal(apnsCalls().length, 2);
+  assert.deepEqual(
+    JSON.parse((await env.DEVICES.get("state:seen-incidents")) as string),
+    ["0", "50", "51", "52", "53"]
+  );
+
+  calls = [];
+  await runCron(env);
+  assert.equal(apnsCalls().length, 1);
+  assert.deepEqual(
+    JSON.parse((await env.DEVICES.get("state:seen-incidents")) as string),
+    ["0", "50", "51", "52", "53", "54"]
+  );
+});
+
+test("/webhook broadcast also respects PUSH_CAP", async () => {
+  reset();
+  const env = makeEnv({ PUSH_CAP: "2" });
+  registerDevices(env, 5);
+
+  const res = await worker.fetch(hook({ body: "capped broadcast" }), env as never);
+  assert.equal(res.status, 200);
+  assert.equal(apnsCalls().length, 2, "webhook fan-out is capped too");
 });
 
 // ---------------------------------------------------------------------------
