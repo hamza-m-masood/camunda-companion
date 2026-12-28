@@ -1,5 +1,9 @@
 # Camunda Companion
 
+<p align="center">
+  <img src="docs/logo.png" width="160" alt="Camunda Companion">
+</p>
+
 [![iOS build](https://github.com/hamza-m-masood/camunda-companion/actions/workflows/ios.yml/badge.svg)](https://github.com/hamza-m-masood/camunda-companion/actions/workflows/ios.yml)
 [![iOS assets](https://github.com/hamza-m-masood/camunda-companion/actions/workflows/assets.yml/badge.svg)](https://github.com/hamza-m-masood/camunda-companion/actions/workflows/assets.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -66,8 +70,17 @@ ios/
 ├── Shared/                   App Group snapshot + Live Activity attributes
 └── project.yml
 push-relay/                   Cloudflare Worker: APNs relay + incident poller
-Scripts/make-icon.swift       CoreGraphics icon renderer
+docs/brand/logo-master.png    brand master (1024×1024, no text)
+Scripts/make-brand-assets.py  Pillow generator for the icon and logo assets
 .github/workflows/            ios.yml · assets.yml · release.yml
+```
+
+Brand assets are generated from `docs/brand/logo-master.png` by `Scripts/make-brand-assets.py`, which writes the opaque 1024×1024 `AppIcon` (PNG colour type 2), the 512×512 in-app `BrandLogo` imageset and `docs/logo.png` for this README. Run it from the repo root with Pillow available:
+
+```sh
+python3 -m venv /tmp/brand-venv
+/tmp/brand-venv/bin/pip install pillow
+/tmp/brand-venv/bin/python Scripts/make-brand-assets.py
 ```
 
 Endpoints used: `GET /v2/topology`, `POST /v2/user-tasks/search`, `POST /v2/user-tasks/{userTaskKey}/assignment`, `POST /v2/user-tasks/{userTaskKey}/completion`, `POST /v2/incidents/search`, `POST /v2/incidents/{incidentKey}/resolution`.
@@ -90,7 +103,7 @@ Then paste the Worker URL and `RELAY_TOKEN` into **Settings → Push notificatio
 ## Continuous integration
 
 - `ios.yml` — regenerates the project and runs an unsigned simulator build for both targets; failure logs are published to `build-errors.txt`.
-- `assets.yml` — renders the app icon (CoreGraphics), boots a 6.9" simulator and commits App Store screenshots to `docs/screenshots/`.
+- `assets.yml` — regenerates the app icon and logo from `docs/brand/logo-master.png` with Pillow, boots a 6.9" simulator and commits App Store screenshots to `docs/screenshots/`.
 - `release.yml` — manual: archives and uploads to App Store Connect / TestFlight (needs the secrets listed in [APP_STORE.md](APP_STORE.md)).
 
 ## App Store

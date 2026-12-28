@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 struct RootView: View {
@@ -9,7 +10,7 @@ struct RootView: View {
         Group {
             if !appState.isConfigured {
                 ConnectionSettingsView(isOnboarding: true)
-            } else if appState.showsDemo || appLock.isUnlocked {
+            } else if appState.showsDemo || !appState.requireFaceID || appLock.isUnlocked {
                 MainTabView()
             } else {
                 LockView()
@@ -17,12 +18,12 @@ struct RootView: View {
         }
         .environmentObject(appLock)
         .task {
-            if appState.isConfigured && !appState.showsDemo {
+            if appState.isConfigured && !appState.showsDemo && appState.requireFaceID {
                 await appLock.unlock()
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background {
+            if phase == .background && appState.requireFaceID {
                 appLock.lock()
             }
         }
@@ -33,28 +34,76 @@ struct LockView: View {
     @EnvironmentObject private var appLock: AppLock
 
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "lock.shield")
-                .font(.system(size: 44))
-                .foregroundStyle(.secondary)
-            Text("Camunda Companion is locked")
-                .font(.headline)
-            if let error = appLock.error {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .multilineTextAlignment(.center)
+        ZStack {
+            background
+
+            VStack(spacing: 18) {
+                BrandMark(size: 96)
+
+                VStack(spacing: 6) {
+                    Text("Camunda Companion")
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(.white)
+                    Text("Locked for your privacy")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.65))
+                }
+
+                ZStack {
+                    Circle()
+                        .fill(Color.white.opacity(0.10))
+                        .frame(width: 72, height: 72)
+                    Image(systemName: "faceid")
+                        .font(.system(size: 32, weight: .medium))
+                        .foregroundStyle(Brand.amber)
+                }
+                .padding(.top, 4)
+
+                if let error = appLock.error {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(
+                            Color.white.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .padding(.horizontal, 28)
+                }
+
+                Button {
+                    Task { await appLock.unlock() }
+                } label: {
+                    Label("Unlock", systemImage: "lock.open")
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .frame(maxWidth: 280)
+                .padding(.top, 4)
             }
-            Button("Unlock") {
-                Task { await appLock.unlock() }
-            }
-            .buttonStyle(.borderedProminent)
+            .padding(.horizontal, 24)
         }
-        .padding()
+    }
+
+    private var background: some View {
+        ZStack {
+            Brand.nightGradient
+                .ignoresSafeArea()
+
+            RadialGradient(
+                colors: [Brand.orange.opacity(0.35), Color.clear],
+                center: .top,
+                startRadius: 10,
+                endRadius: 340
+            )
+            .ignoresSafeArea()
+        }
     }
 }
 
 struct MainTabView: View {
+    @EnvironmentObject private var appState: AppState
     @State private var selection: Int = MainTabView.initialSelection()
 
     var body: some View {
@@ -68,6 +117,16 @@ struct MainTabView: View {
             ConnectionSettingsView(isOnboarding: false)
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(2)
+        }
+        .tint(Brand.orange)
+        .onReceive(NotificationCenter.default.publisher(for: .openIncidentsTab)) { _ in
+            selection = 1
+        }
+        .onChange(of: appState.requestedTab) { _, tab in
+            if let tab = tab {
+                selection = tab
+                appState.requestedTab = nil
+            }
         }
     }
 

@@ -32,7 +32,7 @@ final class APIClient {
 
     /// All paths are relative to `.../v2`; append it when the user typed a bare cluster URL
     /// (e.g. `http://localhost:8080` or `https://<host>`), otherwise every request 404s.
-    private static func normalized(_ url: URL) -> URL {
+    static func normalized(_ url: URL) -> URL {
         var text = url.absoluteString
         while text.hasSuffix("/") { text.removeLast() }
         if !text.lowercased().hasSuffix("/v2") { text += "/v2" }
@@ -48,13 +48,19 @@ final class APIClient {
         try await get("topology")
     }
 
+    /// User task states that still need a human: everything that is not
+    /// COMPLETED, CANCELED, CANCELING or FAILED.
+    static let openUserTaskStates = ["CREATING", "CREATED", "ASSIGNING", "UPDATING", "COMPLETING"]
+
     /// `POST /user-tasks/search` — operation `searchUserTasks`.
     /// Body: `{ "filter": UserTaskFilter?, "sort": [...], "page": { "limit": n } }`;
     /// everything is optional, `page.limit` is int32 in 0...10000.
     /// `states` maps to `filter.state` using the advanced `$in` form, e.g.
     /// `["CREATED"]`. Allowed values (UserTaskStateEnum): CREATING, CREATED, ASSIGNING,
     /// UPDATING, COMPLETING, COMPLETED, CANCELING, CANCELED, FAILED.
-    func searchUserTasks(limit: Int = 50, states: [String]? = nil) async throws -> [UserTask] {
+    /// Defaults to the open states so terminal tasks never clutter the list; pass `nil`
+    /// or an empty array to search every state.
+    func searchUserTasks(limit: Int = 100, states: [String]? = APIClient.openUserTaskStates) async throws -> [UserTask] {
         var body: [String: Any] = ["page": ["limit": limit]]
         if let states, !states.isEmpty {
             body["filter"] = ["state": ["$in": states]]

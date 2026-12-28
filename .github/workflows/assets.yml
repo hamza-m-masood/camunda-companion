@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "ios/CamundaCompanion/Assets.xcassets/**"
+      - "docs/brand/**"
       - "Scripts/**"
       - ".github/workflows/assets.yml"
   workflow_dispatch:
@@ -17,8 +18,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Render app icon
-        run: swift Scripts/make-icon.swift ios/CamundaCompanion/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+      # Pillow goes into a throwaway venv: Homebrew's python3 is PEP 668 managed.
+      # Generates the opaque AppIcon, the BrandLogo imageset and docs/logo.png
+      # and fails if the icon is not 1024x1024 PNG colour type 2.
+      - name: Generate brand assets
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/brand-venv
+          /tmp/brand-venv/bin/pip install --quiet pillow
+          /tmp/brand-venv/bin/python Scripts/make-brand-assets.py
 
       - name: Install XcodeGen
         run: |
@@ -126,10 +134,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add ios/CamundaCompanion/Assets.xcassets/AppIcon.appiconset/AppIcon.png docs/screenshots
+          git add ios/CamundaCompanion/Assets.xcassets/BrandLogo.imageset docs/logo.png 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "No asset changes"
           else
-            git commit -m "chore: regenerate app icon and screenshots [skip ci]"
+            git commit -m "chore: regenerate brand assets and screenshots [skip ci]"
             git pull --rebase origin main || true
             git push || true
           fi

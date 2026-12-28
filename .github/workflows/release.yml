@@ -36,7 +36,7 @@ jobs:
       - name: Preflight checks
         run: |
           set -euo pipefail
-          python3 -c "import struct,sys; d=open('ios/CamundaCompanion/Assets.xcassets/AppIcon.appiconset/AppIcon.png','rb').read(26); ct=d[25]; print('AppIcon PNG colour type:', ct); sys.exit(0 if ct==2 else 'AppIcon.png must be colour type 2 (RGB, no alpha): run Scripts/make-icon.swift')"
+          python3 -c "import struct,sys; d=open('ios/CamundaCompanion/Assets.xcassets/AppIcon.appiconset/AppIcon.png','rb').read(26); ct=d[25]; print('AppIcon PNG colour type:', ct); sys.exit(0 if ct==2 else 'AppIcon.png must be colour type 2 (RGB, no alpha): run Scripts/make-brand-assets.py')"
           plutil -lint ios/CamundaCompanion/Info.plist
           plutil -lint ios/CamundaCompanionWidget/Info.plist
           plutil -lint ios/CamundaCompanion/CamundaCompanion.entitlements

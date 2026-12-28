@@ -65,6 +65,14 @@ final class AppState: ObservableObject {
     /// In-memory demo session started from the onboarding screen ("Explore with demo data").
     @Published var isDemoSession = false
 
+    /// Face ID / Touch ID / passcode gate on launch. Persisted; on by default.
+    @Published var requireFaceID: Bool {
+        didSet { UserDefaults.standard.set(requireFaceID, forKey: Self.faceIDKey) }
+    }
+
+    /// Tab requested by a notification tap (1 = Incidents). Cleared by the tab view.
+    @Published var requestedTab: Int?
+
     /// Launched with `DEMO_MODE=1` (or `-demoMode`): show bundled sample data.
     let isDemo: Bool
 
@@ -76,8 +84,10 @@ final class AppState: ObservableObject {
     private let tokenStore = TokenStore()
     private let oidcClient = OIDCClient()
     private static let configKey = "cluster.config"
+    private static let faceIDKey = "privacy.requireFaceID"
 
     init() {
+        requireFaceID = (UserDefaults.standard.object(forKey: Self.faceIDKey) as? Bool) ?? true
         let environment = ProcessInfo.processInfo.environment
         isDemo = environment["DEMO_MODE"] == "1" || ProcessInfo.processInfo.arguments.contains("-demoMode")
 
@@ -169,6 +179,23 @@ final class AppState: ObservableObject {
     // MARK: - OIDC
 
     var isSignedIn: Bool { tokens != nil }
+
+    /// Identity used for the "Mine" task filter: the Basic-auth username, or the OIDC
+    /// username / e-mail / subject claim of the signed-in account.
+    var currentUserIdentity: String? {
+        switch config.authMode {
+        case .basic:
+            let name = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty ? nil : name
+        case .oidc:
+            if let username = account?.username, !username.isEmpty { return username }
+            if let email = account?.email, !email.isEmpty { return email }
+            if let subject = account?.subject, !subject.isEmpty { return subject }
+            return nil
+        default:
+            return nil
+        }
+    }
 
     func signInWithOIDC() async {
         authError = nil

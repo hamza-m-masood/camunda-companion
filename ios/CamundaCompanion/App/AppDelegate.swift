@@ -26,4 +26,20 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     ) {
         completionHandler([.banner, .sound, .badge])
     }
+
+    /// Tapping an incident alert opens the Incidents tab.
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if response.notification.request.content.userInfo["incidentKey"] != nil {
+            NotificationCenter.default.post(name: .openIncidentsTab, object: nil)
+        }
+        completionHandler()
+    }
+}
+
+extension Notification.Name {
+    static let openIncidentsTab = Notification.Name("dev.hamzamasood.camundacompanion.openIncidentsTab")
 }

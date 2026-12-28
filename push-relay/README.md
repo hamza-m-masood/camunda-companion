@@ -58,6 +58,18 @@ npm run typecheck
 npm test               # node --test, no npm dependencies needed (Node >= 22.18 / 26)
 ```
 
+## Optional tuning
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CAMUNDA_TIMEOUT_MS` | `8000` | Per-request timeout for the Camunda token and `incidents/search` fetches. A timeout is logged and the poll returns without touching seen state, so the next tick retries. |
+| `APNS_TIMEOUT_MS` | `8000` | Per-request timeout for every APNs push fetch. If a push times out, the push loop stops and incidents that were not fully delivered stay unseen for the next tick. |
+| `PUSH_CAP` | `40` | Maximum number of individual APNs sends in one invocation (poll run or `/webhook` broadcast). |
+
+Workers has no default fetch timeout, so every outbound fetch passes `AbortSignal.timeout(...)` using the values above. The 8-second default keeps a hung upstream from burning the whole cron invocation.
+
+`PUSH_CAP` protects the Workers free plan's 50-subrequest-per-invocation limit (a poll spends 2 on Camunda, leaving 40 for APNs with headroom). When a poll hits the cap it stops sending and does **not** mark the unsent incidents as seen, so the backlog clears across subsequent per-minute ticks (up to 40 pushes per tick). `/webhook` broadcasts share the same cap; they have no retry state, so devices past the cap are skipped — raise `PUSH_CAP` on a paid plan if you need larger broadcasts.
+
 ## Tests
 
 `test/worker.test.ts` runs on plain `node --test` thanks to native TypeScript type-stripping, with no
@@ -69,7 +81,14 @@ test framework or npm package. It mocks the Workers runtime:
 
 Covered: routing, auth matrix for every endpoint, device-token validation, `/webhook` fan-out, APNs JWT
 header/claims/signature, `apns-topic`, payload shape, first-run vs. new-incident polling, the 200-entry
-seen cap, APNs `410`/`400 BadDeviceToken` cleanup, KV cursor paging, and cron error handling.
+seen cap, APNs `410`/`400 BadDeviceToken` cleanup, KV cursor paging, cron error handling, fetch timeout
+aborts (Camunda token, `incidents/search`, APNs push), and the per-run `PUSH_CAP` backlog drain.
+
+## CI
+
+`.github/workflows/push-relay.yml` runs on pushes and pull requests that touch `push-relay/**` or the
+workflow file. On `ubuntu-latest` with Node 26 (`actions/setup-node@v4`) it installs dependencies and runs
+`npx tsc --noEmit` and `npm test` from `push-relay/`.
 
 ## Notes
 
@@ -79,8 +98,11 @@ seen cap, APNs `410`/`400 BadDeviceToken` cleanup, KV cursor paging, and cron er
 - The seen-state key is only written when the incident set actually changes, so an idle relay does no KV
   writes. This matters on the Workers free plan, which allows 1,000 KV writes/day: a poll that rewrote state
   every minute would burn 1,440/day on its own. Each minute with a genuinely new incident costs one write.
-- If the push loop throws (e.g. APNs is unreachable), incidents that were not fully attempted stay unseen
-  and are retried on the next tick instead of being silently lost.
+- If the push loop throws or a push times out (e.g. APNs is unreachable), incidents that were not fully
+  attempted stay unseen and are retried on the next tick instead of being silently lost.
+- A poll sends at most `PUSH_CAP` (default 40) individual APNs pushes per tick. Remaining fresh incidents
+  stay out of `state:seen-incidents` and are delivered on later ticks; this keeps one invocation under the
+  Workers free plan's 50-subrequest limit.
 - A `403` from APNs (rejected provider token, e.g. after rotating the `.p8` key) invalidates the cached JWT
   so the next push re-signs instead of failing until the ~50 minute cache expires.
 - Polling every minute is within the free-tier cron limits, but KV reads (1 per minute, 1,440/day vs. a
