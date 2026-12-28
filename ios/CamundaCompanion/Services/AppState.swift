@@ -70,8 +70,16 @@ final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(requireFaceID, forKey: Self.faceIDKey) }
     }
 
-    /// Tab requested by a notification tap (1 = Incidents). Cleared by the tab view.
+    /// Tab requested programmatically (0 Approvals, 1 Tasks, 2 Incidents, 3 Settings). Cleared by the tab view.
     @Published var requestedTab: Int?
+
+    // MARK: - Agent approvals (push relay)
+
+    /// Pending delegation requests from agents (newest first as returned by the relay).
+    @Published var approvals: [ApprovalRequest] = []
+    /// Approved / denied / expired requests, shown as history.
+    @Published var approvalHistory: [ApprovalRequest] = []
+    @Published var approvalsError: String?
 
     /// Launched with `DEMO_MODE=1` (or `-demoMode`): show bundled sample data.
     let isDemo: Bool
@@ -171,6 +179,9 @@ final class AppState: ObservableObject {
         account = nil
         authError = nil
         isDemoSession = false
+        approvals = []
+        approvalHistory = []
+        approvalsError = nil
         config = ClusterConfig()
         isConfigured = false
         connectionStatus = .unknown
@@ -299,6 +310,57 @@ final class AppState: ObservableObject {
             return nil
         }
         return url
+    }
+
+    // MARK: - Agent approvals
+
+    /// Approvals reuse the push relay URL and token; there is no separate configuration.
+    func approvalClient() -> ApprovalClient? {
+        guard !config.pushRelayURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let token = relayToken()
+        guard !token.isEmpty else { return nil }
+        return ApprovalClient(baseURLString: config.pushRelayURL, token: token)
+    }
+
+    var canUseApprovals: Bool { approvalClient() != nil }
+
+    func loadApprovals() async {
+        if showsDemo {
+            let all = SampleData.approvals
+            approvals = all.filter { $0.status == "pending" && !$0.isOverdue }
+            approvalHistory = all.filter { $0.status != "pending" || $0.isOverdue }
+            approvalsError = nil
+            return
+        }
+        guard let client = approvalClient() else {
+            approvals = []
+            approvalHistory = []
+            approvalsError = nil
+            return
+        }
+        do {
+            let all = try await client.list(status: "all", limit: 50)
+            approvals = all.filter { $0.status == "pending" && !$0.isOverdue }
+            approvalHistory = all.filter { $0.status != "pending" || $0.isOverdue }
+            approvalsError = nil
+        } catch {
+            approvalsError = error.localizedDescription
+        }
+    }
+
+    /// Returns nil on success or a user-facing error message.
+    func decideApproval(id: String, approve: Bool, reason: String? = nil) async -> String? {
+        if showsDemo { return "Demo mode: decisions are read-only." }
+        guard let client = approvalClient() else {
+            return "Set the relay URL and token in Settings first."
+        }
+        do {
+            _ = try await client.decide(id: id, approve: approve, reason: reason)
+            await loadApprovals()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     func checkConnection() async {

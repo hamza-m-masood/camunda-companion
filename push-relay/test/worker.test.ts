@@ -36,6 +36,7 @@ const APNS_KEY_ID = "KEY1234567";
 const APNS_TOPIC = "dev.hamzamasood.camundacompanion";
 const RELAY_TOKEN = "relay-token-abcdef0123456789";
 const WEBHOOK_TOKEN = "webhook-token-9876543210fedcba";
+const APPROVAL_API_TOKEN = "approval-token-1122334455667788";
 const CAMUNDA_BASE_URL = "https://cluster.example.camunda.io/abc/v2";
 const CAMUNDA_TOKEN_URL = "https://login.cloud.camunda.io/oauth/token";
 
@@ -186,6 +187,7 @@ function makeEnv(overrides: Record<string, unknown> = {}) {
     APNS_TEAM_ID,
     RELAY_TOKEN,
     WEBHOOK_TOKEN,
+    APPROVAL_API_TOKEN,
     CAMUNDA_BASE_URL,
     CAMUNDA_TOKEN_URL,
     CAMUNDA_CLIENT_ID: "camunda-client",
@@ -214,6 +216,57 @@ function post(path: string, body: unknown, token?: string | null): Request {
 // /webhook authenticates with WEBHOOK_TOKEN, not RELAY_TOKEN.
 function hook(body: unknown, token: string | null = WEBHOOK_TOKEN): Request {
   return post("/webhook", body, token);
+}
+
+function get(path: string, token?: string | null): Request {
+  const headers: Record<string, string> = {};
+  if (token !== null) headers.authorization = `Bearer ${token ?? RELAY_TOKEN}`;
+  return new Request(`https://relay.example${path}`, { method: "GET", headers });
+}
+
+// POST /approvals authenticates with APPROVAL_API_TOKEN, not RELAY_TOKEN.
+function agentPost(body: unknown, token: string | null = APPROVAL_API_TOKEN): Request {
+  return post("/approvals", body, token);
+}
+
+function approvalBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    title: "Deploy release 1.4.0",
+    agentName: "release-bot",
+    resource: "prod/cluster-a",
+    scopes: ["deploy:write", "pods:read"],
+    ...overrides
+  };
+}
+
+function seedApproval(
+  env: ReturnType<typeof makeEnv>,
+  overrides: Record<string, unknown> = {}
+): Record<string, any> {
+  const now = Date.now();
+  const id = (overrides.id as string) ?? crypto.randomUUID();
+  const record = {
+    id,
+    title: "Deploy release 1.4.0",
+    agentName: "release-bot",
+    resource: "prod/cluster-a",
+    scopes: ["deploy:write"],
+    durationMinutes: 15,
+    requestedAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + 15 * 60_000).toISOString(),
+    status: "pending",
+    decidedAt: null,
+    decidedBy: null,
+    denyReason: null,
+    ...overrides
+  };
+  env.DEVICES.store.set(`approval:${id}`, JSON.stringify(record));
+  return record;
+}
+
+function storedApproval(env: ReturnType<typeof makeEnv>, id: string): Record<string, any> | null {
+  const raw = env.DEVICES.store.get(`approval:${id}`);
+  return raw ? JSON.parse(raw) : null;
 }
 
 async function runCron(env: ReturnType<typeof makeEnv>): Promise<void> {
@@ -507,7 +560,7 @@ test("POST /webhook falls back to a default title and works with zero devices", 
   registerDevices(env, 1);
   await worker.fetch(hook({ title: "", body: "body wins" }), env as never);
   const push = apnsCalls()[0];
-  assert.equal(JSON.parse(push.body).aps.alert.title, "Camunda Companion");
+  assert.equal(JSON.parse(push.body).aps.alert.title, "Consent Companion");
 });
 
 // ---------------------------------------------------------------------------
@@ -996,4 +1049,563 @@ test("device listing follows KV cursors across pages", async () => {
   assert.equal(res.status, 200);
   const targets = apnsCalls().map((p) => p.url.split("/3/device/")[1]).sort();
   assert.deepEqual(targets, [...tokens].sort(), "all 5 devices across 3 KV pages must be reached");
+});
+
+// ---------------------------------------------------------------------------
+// Agent approvals
+// ---------------------------------------------------------------------------
+
+test("POST /approvals creates a pending record, stores it, and returns 201", async () => {
+  reset();
+  const env = makeEnv();
+  const res = await worker.fetch(
+    agentPost(approvalBody({ agentId: "agent-42", justification: "hotfix", bindingCode: "K7Q2-9XZ4" })),
+    env as never
+  );
+  assert.equal(res.status, 201);
+  const record = await res.json();
+  assert.match(record.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.equal(record.status, "pending");
+  assert.equal(record.title, "Deploy release 1.4.0");
+  assert.equal(record.agentName, "release-bot");
+  assert.equal(record.agentId, "agent-42");
+  assert.equal(record.resource, "prod/cluster-a");
+  assert.deepEqual(record.scopes, ["deploy:write", "pods:read"]);
+  assert.equal(record.justification, "hotfix");
+  assert.equal(record.bindingCode, "K7Q2-9XZ4");
+  assert.equal(record.durationMinutes, 15);
+  assert.equal(record.decidedAt, null);
+  assert.equal(record.decidedBy, null);
+  assert.equal(record.denyReason, null);
+  const requested = Date.parse(record.requestedAt);
+  const expires = Date.parse(record.expiresAt);
+  assert.ok(Number.isFinite(requested) && Number.isFinite(expires));
+  assert.equal(expires - requested, 15 * 60_000);
+  assert.deepEqual(storedApproval(env, record.id), record);
+  assert.equal(calls.length, 0, "no devices => no APNs calls");
+});
+
+test("POST /approvals rejects an invalid body with 400 and writes nothing", async () => {
+  reset();
+  const env = makeEnv();
+  registerDevices(env, 1);
+  const bad: unknown[] = [
+    null,
+    [],
+    {},
+    approvalBody({ title: undefined }),
+    approvalBody({ title: "" }),
+    approvalBody({ title: "   " }),
+    approvalBody({ title: 42 }),
+    approvalBody({ agentName: "" }),
+    approvalBody({ agentName: null }),
+    approvalBody({ resource: "" }),
+    approvalBody({ resource: 7 }),
+    approvalBody({ scopes: undefined }),
+    approvalBody({ scopes: [] }),
+    approvalBody({ scopes: "deploy:write" }),
+    approvalBody({ scopes: [""] }),
+    approvalBody({ scopes: ["ok", 3] }),
+    approvalBody({ scopes: ["ok", "  "] }),
+    approvalBody({ durationMinutes: "15" }),
+    approvalBody({ durationMinutes: true }),
+    approvalBody({ agentId: 9 }),
+    approvalBody({ justification: 1 }),
+    approvalBody({ bindingCode: ["x"] })
+  ];
+  for (const body of bad) {
+    const res = await worker.fetch(agentPost(body), env as never);
+    assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(body)}`);
+  }
+  const malformed = await worker.fetch(
+    new Request("https://relay.example/approvals", {
+      method: "POST",
+      headers: { authorization: `Bearer ${APPROVAL_API_TOKEN}`, "content-type": "application/json" },
+      body: "{not json"
+    }),
+    env as never
+  );
+  assert.equal(malformed.status, 400);
+  assert.equal([...env.DEVICES.store.keys()].filter((k) => k.startsWith("approval:")).length, 0);
+  assert.equal(apnsCalls().length, 0);
+});
+
+test("POST /approvals defaults and clamps durationMinutes to 1...1440", async () => {
+  reset();
+  const env = makeEnv();
+  const cases: [unknown, number][] = [
+    [undefined, 15],
+    [0, 1],
+    [-10, 1],
+    [30, 30],
+    [2.9, 2],
+    [1440, 1440],
+    [99999, 1440]
+  ];
+  for (const [input, expected] of cases) {
+    const body = input === undefined ? approvalBody() : approvalBody({ durationMinutes: input });
+    const res = await worker.fetch(agentPost(body), env as never);
+    assert.equal(res.status, 201, `durationMinutes=${String(input)}`);
+    const record = await res.json();
+    assert.equal(record.durationMinutes, expected);
+    assert.equal(Date.parse(record.expiresAt) - Date.parse(record.requestedAt), expected * 60_000);
+  }
+});
+
+test("POST /approvals pushes an APPROVAL alert to every device with approvalId and bindingCode", async () => {
+  reset();
+  const env = makeEnv();
+  const tokens = registerDevices(env, 3);
+  const res = await worker.fetch(
+    agentPost(
+      approvalBody({
+        title: "Deploy release",
+        agentName: "release-bot",
+        resource: "prod/cluster-a",
+        bindingCode: "K7Q2-9XZ4"
+      })
+    ),
+    env as never
+  );
+  assert.equal(res.status, 201);
+  const record = await res.json();
+  const pushes = apnsCalls();
+  assert.equal(pushes.length, 3);
+  assert.deepEqual(
+    pushes.map((p) => p.url.split("/3/device/")[1]).sort(),
+    [...tokens].sort()
+  );
+  for (const push of pushes) {
+    const payload = JSON.parse(push.body);
+    assert.equal(payload.aps.alert.title, "Approval needed: release-bot");
+    assert.equal(payload.aps.alert.body, "Deploy release — prod/cluster-a");
+    assert.equal(payload.aps.sound, "default");
+    assert.equal(payload.aps.category, "APPROVAL");
+    assert.equal(payload.approvalId, record.id);
+    assert.equal(payload.bindingCode, "K7Q2-9XZ4");
+    assert.equal(push.headers["apns-push-type"], "alert");
+  }
+});
+
+test("POST /approvals omits bindingCode from the push payload when not supplied", async () => {
+  reset();
+  const env = makeEnv();
+  registerDevices(env, 1);
+  const res = await worker.fetch(agentPost(approvalBody()), env as never);
+  assert.equal(res.status, 201);
+  const record = await res.json();
+  assert.equal("bindingCode" in record, false);
+  assert.equal("agentId" in record, false);
+  const payload = JSON.parse(apnsCalls()[0].body);
+  assert.equal(payload.approvalId, record.id);
+  assert.equal("bindingCode" in payload, false);
+});
+
+test("approval auth: agent token creates, device token decides, cross-use and missing tokens are 401", async () => {
+  reset();
+  const env = makeEnv();
+  registerDevices(env, 1);
+
+  // Create: only APPROVAL_API_TOKEN works.
+  assert.equal((await worker.fetch(agentPost(approvalBody(), RELAY_TOKEN), env as never)).status, 401);
+  assert.equal((await worker.fetch(agentPost(approvalBody(), null), env as never)).status, 401);
+  assert.equal((await worker.fetch(agentPost(approvalBody(), "wrong"), env as never)).status, 401);
+  const unsetApproval = makeEnv({ APPROVAL_API_TOKEN: undefined });
+  assert.equal((await worker.fetch(agentPost(approvalBody(), RELAY_TOKEN), unsetApproval as never)).status, 401);
+  assert.equal((await worker.fetch(agentPost(approvalBody(), "anything"), unsetApproval as never)).status, 401);
+  assert.equal([...env.DEVICES.store.keys()].filter((k) => k.startsWith("approval:")).length, 0);
+  assert.equal([...unsetApproval.DEVICES.store.keys()].length, 0);
+  assert.equal(apnsCalls().length, 0, "rejected creates must not push");
+
+  const created = await worker.fetch(agentPost(approvalBody()), env as never);
+  assert.equal(created.status, 201);
+  const record = await created.json();
+  const decide = (token?: string | null) =>
+    post(`/approvals/${record.id}/decision`, { decision: "approve" }, token);
+
+  // Decision: only RELAY_TOKEN works; the agent token must not decide.
+  assert.equal((await worker.fetch(decide(APPROVAL_API_TOKEN), env as never)).status, 401);
+  assert.equal((await worker.fetch(decide(null), env as never)).status, 401);
+  assert.equal((await worker.fetch(decide("wrong"), env as never)).status, 401);
+  assert.equal(storedApproval(env, record.id)?.status, "pending");
+
+  const unsetRelay = makeEnv({ RELAY_TOKEN: undefined });
+  unsetRelay.DEVICES.store.set(`approval:${record.id}`, JSON.stringify(record));
+  assert.equal((await worker.fetch(decide("anything"), unsetRelay as never)).status, 401);
+
+  // Reads: either token works.
+  for (const token of [APPROVAL_API_TOKEN, RELAY_TOKEN]) {
+    assert.equal((await worker.fetch(get("/approvals", token), env as never)).status, 200);
+    assert.equal((await worker.fetch(get(`/approvals/${record.id}`, token), env as never)).status, 200);
+  }
+  assert.equal((await worker.fetch(get("/approvals", null), env as never)).status, 401);
+  assert.equal((await worker.fetch(get("/approvals", "wrong"), env as never)).status, 401);
+  assert.equal((await worker.fetch(get(`/approvals/${record.id}`, null), env as never)).status, 401);
+  assert.equal((await worker.fetch(get(`/approvals/${record.id}`, "wrong"), env as never)).status, 401);
+
+  const noTokens = makeEnv({ RELAY_TOKEN: undefined, APPROVAL_API_TOKEN: undefined });
+  assert.equal((await worker.fetch(get("/approvals", "anything"), noTokens as never)).status, 401);
+  assert.equal((await worker.fetch(get(`/approvals/${record.id}`, "anything"), noTokens as never)).status, 401);
+});
+
+test("GET /approvals filters pending vs all, sorts requestedAt desc, and clamps limit", async () => {
+  reset();
+  const env = makeEnv();
+  const base = Date.parse("2026-01-01T00:00:00.000Z");
+  const future = new Date(Date.now() + 60 * 60_000).toISOString();
+  const make = (id: string, minutes: number, status = "pending") =>
+    seedApproval(env, {
+      id,
+      status,
+      requestedAt: new Date(base + minutes * 60_000).toISOString(),
+      expiresAt: future
+    });
+
+  make("a", 1);
+  make("b", 5, "approved");
+  make("c", 3);
+  make("d", 4, "denied");
+  make("e", 2);
+
+  const pendingRes = await worker.fetch(get("/approvals?status=pending"), env as never);
+  assert.equal(pendingRes.status, 200);
+  const pending = (await pendingRes.json()).items;
+  assert.deepEqual(
+    pending.map((r: any) => r.id),
+    ["c", "e", "a"]
+  );
+
+  const allRes = await worker.fetch(get("/approvals?status=all"), env as never);
+  const all = (await allRes.json()).items;
+  assert.deepEqual(
+    all.map((r: any) => r.id),
+    ["b", "d", "c", "e", "a"]
+  );
+
+  const limited = await worker.fetch(get("/approvals?status=all&limit=2"), env as never);
+  assert.deepEqual(
+    (await limited.json()).items.map((r: any) => r.id),
+    ["b", "d"]
+  );
+
+  const capped = await worker.fetch(get("/approvals?status=all&limit=999"), env as never);
+  assert.equal((await capped.json()).items.length, 5);
+
+  const bogus = await worker.fetch(get("/approvals?status=bogus"), env as never);
+  assert.equal(bogus.status, 400);
+});
+
+test("GET /approvals sweeps overdue pending records to expired and persists them", async () => {
+  reset();
+  const env = makeEnv();
+  const past = new Date(Date.now() - 60_000).toISOString();
+  const future = new Date(Date.now() + 60_000).toISOString();
+  seedApproval(env, { id: "overdue", expiresAt: past });
+  seedApproval(env, { id: "fresh", expiresAt: future });
+  seedApproval(env, { id: "done", status: "approved", expiresAt: past });
+
+  const res = await worker.fetch(get("/approvals"), env as never);
+  const items = (await res.json()).items;
+  assert.deepEqual(
+    items.map((r: any) => r.id),
+    ["fresh"],
+    "default status is pending and overdue is excluded"
+  );
+  assert.equal(storedApproval(env, "overdue")?.status, "expired");
+  assert.equal(storedApproval(env, "overdue")?.decidedAt, null, "expiry is not a human decision");
+  assert.equal(storedApproval(env, "done")?.status, "approved");
+
+  const all = await (await worker.fetch(get("/approvals?status=all"), env as never)).json();
+  const byId = Object.fromEntries(all.items.map((r: any) => [r.id, r.status]));
+  assert.equal(byId.overdue, "expired");
+  assert.equal(byId.fresh, "pending");
+  assert.equal(byId.done, "approved");
+});
+
+test("GET /approvals/{id} returns the record and handles 404 / 400", async () => {
+  reset();
+  const env = makeEnv();
+  const record = seedApproval(env, { id: "11111111-2222-3333-4444-555555555555" });
+
+  const res = await worker.fetch(get(`/approvals/${record.id}`, APPROVAL_API_TOKEN), env as never);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), record);
+
+  const missing = await worker.fetch(get("/approvals/99999999-2222-3333-4444-555555555555"), env as never);
+  assert.equal(missing.status, 404);
+
+  const malformed = await worker.fetch(get("/approvals/bad%20id!"), env as never);
+  assert.equal(malformed.status, 400);
+});
+
+test("GET /approvals/{id} expires an overdue pending record before returning it", async () => {
+  reset();
+  const env = makeEnv();
+  const past = new Date(Date.now() - 5_000).toISOString();
+  seedApproval(env, { id: "overdue-one", expiresAt: past, requestedAt: past });
+
+  const res = await worker.fetch(get("/approvals/overdue-one", APPROVAL_API_TOKEN), env as never);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.status, "expired");
+  assert.equal(storedApproval(env, "overdue-one")?.status, "expired");
+  assert.equal(storedApproval(env, "overdue-one")?.decidedAt, null);
+
+  seedApproval(env, { id: "fresh-one" });
+  const freshRes = await worker.fetch(get("/approvals/fresh-one", APPROVAL_API_TOKEN), env as never);
+  assert.equal((await freshRes.json()).status, "pending");
+  assert.equal(storedApproval(env, "fresh-one")?.status, "pending");
+});
+
+test("POST /approvals/{id}/decision approves with decidedBy defaulting to device", async () => {
+  reset();
+  const env = makeEnv();
+  seedApproval(env, { id: "approve-me" });
+
+  const res = await worker.fetch(post("/approvals/approve-me/decision", { decision: "approve" }), env as never);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.status, "approved");
+  assert.equal(body.decidedBy, "device");
+  assert.equal(body.denyReason, null);
+  assert.ok(Number.isFinite(Date.parse(body.decidedAt)));
+  assert.deepEqual(storedApproval(env, "approve-me"), body);
+
+  seedApproval(env, { id: "approve-by" });
+  const res2 = await worker.fetch(
+    post("/approvals/approve-by/decision", { decision: "approve", by: "hamza-phone", reason: "ignored" }),
+    env as never
+  );
+  const body2 = await res2.json();
+  assert.equal(body2.status, "approved");
+  assert.equal(body2.decidedBy, "hamza-phone");
+  assert.equal(body2.denyReason, null, "approve never stores a denyReason");
+});
+
+test("POST /approvals/{id}/decision deny records denyReason and decidedBy", async () => {
+  reset();
+  const env = makeEnv();
+  seedApproval(env, { id: "deny-me" });
+
+  const res = await worker.fetch(
+    post("/approvals/deny-me/decision", { decision: "deny", reason: "Production change freeze", by: "phone" }),
+    env as never
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.status, "denied");
+  assert.equal(body.denyReason, "Production change freeze");
+  assert.equal(body.decidedBy, "phone");
+  assert.ok(Number.isFinite(Date.parse(body.decidedAt)));
+  assert.deepEqual(storedApproval(env, "deny-me"), body);
+
+  seedApproval(env, { id: "deny-no-reason" });
+  const noReason = await (
+    await worker.fetch(post("/approvals/deny-no-reason/decision", { decision: "deny" }), env as never)
+  ).json();
+  assert.equal(noReason.status, "denied");
+  assert.equal(noReason.denyReason, null);
+  assert.equal(noReason.decidedBy, "device");
+});
+
+test("POST /approvals/{id}/decision rejects an invalid decision or unknown id", async () => {
+  reset();
+  const env = makeEnv();
+  seedApproval(env, { id: "still-pending" });
+
+  for (const body of [{}, { decision: "maybe" }, { decision: true }, { decision: "APPROVE" }]) {
+    const res = await worker.fetch(post("/approvals/still-pending/decision", body), env as never);
+    assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(body)}`);
+  }
+  const malformed = await worker.fetch(
+    new Request("https://relay.example/approvals/still-pending/decision", {
+      method: "POST",
+      headers: { authorization: `Bearer ${RELAY_TOKEN}`, "content-type": "application/json" },
+      body: "{not json"
+    }),
+    env as never
+  );
+  assert.equal(malformed.status, 400);
+  assert.equal(storedApproval(env, "still-pending")?.status, "pending");
+
+  const missing = await worker.fetch(
+    post("/approvals/00000000-0000-4000-8000-000000000000/decision", { decision: "approve" }),
+    env as never
+  );
+  assert.equal(missing.status, 404);
+});
+
+test("POST decision on an already-decided record returns 409 with the current record", async () => {
+  reset();
+  const env = makeEnv();
+  const decided = seedApproval(env, {
+    id: "already-approved",
+    status: "approved",
+    decidedAt: "2026-01-02T10:00:00.000Z",
+    decidedBy: "phone",
+    denyReason: null
+  });
+
+  const res = await worker.fetch(
+    post("/approvals/already-approved/decision", { decision: "deny", reason: "changed my mind" }),
+    env as never
+  );
+  assert.equal(res.status, 409);
+  const body = await res.json();
+  assert.equal(body.status, "approved");
+  assert.equal(body.decidedBy, "phone");
+  assert.equal(body.denyReason, null);
+  assert.deepEqual(storedApproval(env, decided.id), decided, "the stored decision must not change");
+
+  const expired = seedApproval(env, { id: "was-expired", status: "expired" });
+  const expiredRes = await worker.fetch(
+    post("/approvals/was-expired/decision", { decision: "approve" }),
+    env as never
+  );
+  assert.equal(expiredRes.status, 409);
+  assert.equal((await expiredRes.json()).status, "expired");
+  assert.deepEqual(storedApproval(env, expired.id), expired);
+});
+
+test("POST decision on a pending-but-past-expiry record returns 409 expired and persists it", async () => {
+  reset();
+  const env = makeEnv();
+  const past = new Date(Date.now() - 60_000).toISOString();
+  seedApproval(env, { id: "too-late", expiresAt: past });
+
+  const res = await worker.fetch(post("/approvals/too-late/decision", { decision: "approve" }), env as never);
+  assert.equal(res.status, 409);
+  const body = await res.json();
+  assert.equal(body.error, "expired");
+  assert.equal(body.id, "too-late");
+  assert.equal(body.status, "expired");
+  assert.equal(body.decidedAt, null);
+  assert.equal(body.decidedBy, null);
+  assert.equal(storedApproval(env, "too-late")?.status, "expired");
+});
+
+test("an agent can create a request and poll GET /approvals/{id} for the decision", async () => {
+  reset();
+  const env = makeEnv();
+  registerDevices(env, 1);
+
+  const created = await worker.fetch(
+    agentPost(approvalBody({ title: "Restart pods", agentName: "ops-agent" })),
+    env as never
+  );
+  assert.equal(created.status, 201);
+  const record = await created.json();
+  assert.equal(apnsCalls().length, 1);
+
+  const pendingRes = await worker.fetch(get(`/approvals/${record.id}`, APPROVAL_API_TOKEN), env as never);
+  assert.equal((await pendingRes.json()).status, "pending");
+
+  const decision = await worker.fetch(
+    post(`/approvals/${record.id}/decision`, { decision: "deny", reason: "no" }),
+    env as never
+  );
+  assert.equal(decision.status, 200);
+
+  const decidedRes = await worker.fetch(get(`/approvals/${record.id}`, APPROVAL_API_TOKEN), env as never);
+  const decided = await decidedRes.json();
+  assert.equal(decided.status, "denied");
+  assert.equal(decided.denyReason, "no");
+  assert.equal(decided.decidedBy, "device");
+});
+
+test("cron expires overdue pending approvals, capped at 200 per run", async () => {
+  reset();
+  const env = makeEnv();
+  const past = new Date(Date.now() - 60_000).toISOString();
+  const future = new Date(Date.now() + 60 * 60_000).toISOString();
+  for (let i = 0; i < 205; i++) {
+    seedApproval(env, { id: `overdue-${String(i).padStart(3, "0")}`, expiresAt: past, requestedAt: past });
+  }
+  seedApproval(env, { id: "future-stays", expiresAt: future });
+  seedApproval(env, { id: "approved-stays", status: "approved", expiresAt: past });
+
+  const countStatus = (status: string): number =>
+    [...env.DEVICES.store.entries()].filter(
+      ([key, value]) => key.startsWith("approval:") && JSON.parse(value).status === status
+    ).length;
+
+  await runCron(env);
+  assert.equal(countStatus("expired"), 200, "first tick expires exactly the 200-record cap");
+  assert.equal(countStatus("pending"), 6, "5 overdue plus the future one remain pending");
+  assert.equal(countStatus("approved"), 1);
+  assert.equal(apnsCalls().length, 0, "expiring approvals must not push");
+
+  await runCron(env);
+  assert.equal(countStatus("expired"), 205, "remaining overdue records expire on the next tick");
+  assert.equal(countStatus("pending"), 1);
+  assert.equal(storedApproval(env, "future-stays")?.status, "pending");
+  assert.equal(storedApproval(env, "approved-stays")?.status, "approved");
+
+  await runCron(env);
+  assert.equal(countStatus("expired"), 205, "nothing left to expire");
+  assert.equal(apnsCalls().length, 0);
+});
+
+test("GET /approvals follows KV cursors across >1000 approval records", async () => {
+  reset();
+  const env = makeEnv();
+  const base = Date.parse("2026-01-01T00:00:00.000Z");
+  const total = 1005;
+  const future = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+  for (let i = 0; i < total; i++) {
+    const id = String(i).padStart(4, "0");
+    env.DEVICES.store.set(
+      `approval:${id}`,
+      JSON.stringify({
+        id,
+        title: `Request ${i}`,
+        agentName: "bulk-agent",
+        resource: "prod",
+        scopes: ["x"],
+        durationMinutes: 15,
+        requestedAt: new Date(base + i * 1000).toISOString(),
+        expiresAt: future,
+        status: "pending",
+        decidedAt: null,
+        decidedBy: null,
+        denyReason: null
+      })
+    );
+  }
+
+  const res = await worker.fetch(get("/approvals?status=all&limit=100"), env as never);
+  assert.equal(res.status, 200);
+  const items = (await res.json()).items;
+  assert.equal(items.length, 100);
+  assert.equal(items[0].id, "1004", "newest record lives on the second KV page");
+  assert.equal(items[99].id, "0905");
+  for (let i = 1; i < items.length; i++) {
+    assert.ok(Date.parse(items[i - 1].requestedAt) >= Date.parse(items[i].requestedAt));
+  }
+
+  const oversized = await worker.fetch(get("/approvals?status=all&limit=500"), env as never);
+  assert.equal(oversized.status, 200);
+  assert.equal((await oversized.json()).items.length, 100, "limit is capped at 100");
+});
+
+test("/webhook ignores approval records and never carries approval fields", async () => {
+  reset();
+  const env = makeEnv();
+  registerDevices(env, 1);
+  seedApproval(env, { id: "pending-approval" });
+  seedApproval(env, { id: "approved-approval", status: "approved" });
+  const before = env.DEVICES.store.get("approval:pending-approval");
+
+  const res = await worker.fetch(hook({ title: "Heads up", body: "Incident opened" }), env as never);
+  assert.equal(res.status, 200);
+  const pushes = apnsCalls();
+  assert.equal(pushes.length, 1, "approval:* keys must not count as devices");
+  const payload = JSON.parse(pushes[0].body);
+  assert.equal(payload.approvalId, undefined);
+  assert.equal(payload.aps.category, undefined);
+  assert.equal(
+    env.DEVICES.store.get("approval:pending-approval"),
+    before,
+    "webhook must not touch approvals"
+  );
 });

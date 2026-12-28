@@ -4,10 +4,7 @@ The code, icon, screenshots, privacy policy and TestFlight upload workflow are i
 
 ## Before you create the app record
 
-1. **Naming / trademark.** App Store guideline 5.2.1 discourages other companies' trademarks in app names without permission. Options:
-   - Ship as **"Process Companion"** (subtitle "for Camunda 8") — safest; the display name lives in `ios/project.yml` (`CFBundleDisplayName`) and the App Store Connect name is separate from code.
-   - Or keep "Camunda Companion" if your employer approves — as a Camunda employee you are well placed to ask.
-   The description may freely reference Camunda 8 (nominative use).
+1. **Naming / trademark.** The app is now **"Consent Companion"** — a descriptive name with no third-party trademark in it, so guideline 5.2.1 is not a concern. The description may still reference Camunda 8 nominatively ("works with Camunda 8"). The legacy name survives only in the repo (`camunda-companion`), the Xcode project/target names and the bundle ids (`dev.hamzamasood.camundacompanion`, `.widget`); those stay unchanged and are never shown to users.
 2. **Platform.** The app is **iPhone only** (`TARGETED_DEVICE_FAMILY = 1` in `ios/project.yml`). Only 6.9" iPhone screenshots are required; no iPad screenshots, and the portrait-only layout will not trip the iPad-orientation validation rule.
 3. **Apple Developer portal → Identifiers**
    - `dev.hamzamasood.camundacompanion` — enable **Push Notifications** and **App Groups** (`group.dev.hamzamasood.camundacompanion`).
@@ -20,36 +17,44 @@ The code, icon, screenshots, privacy policy and TestFlight upload workflow are i
 
 | Field | Value |
 | --- | --- |
-| Name | Process Companion *(or Camunda Companion — see naming note)* |
-| Subtitle | Tasks & incidents for Camunda 8 |
+| Name | Consent Companion |
+| Subtitle | Approve AI agents & workflows |
 | Bundle ID | dev.hamzamasood.camundacompanion |
 | Primary category | Developer Tools |
 | Age rating | 4+ (no objectionable content, no user-generated content, no unrestricted web access) |
 | Price | Free |
-| Screenshots | `docs/screenshots/01-connect.png`, `02-tasks.png`, `03-incidents.png` — 6.9" iPhone, 1320×2868, captured by CI |
+| Screenshots | `docs/screenshots/01-connect.png`, `02-approvals.png`, `03-tasks.png`, `04-incidents.png` — 6.9" iPhone, 1320×2868, captured by CI |
 | Support URL | https://github.com/hamza-m-masood/camunda-companion |
 | Privacy policy URL | **must be a live https URL before submission** — host `PRIVACY.md` on GitHub Pages (e.g. `https://hamzamasood.dev/camunda-companion/privacy`) or a gist; a repo file link is not accepted as a privacy policy URL |
 | Content rights | "No, it does not contain third-party content" (the app ships no third-party content; Camunda is named nominatively) |
 
 **Description (suggested)**
 
-> Camunda Companion is an unofficial mobile client for Camunda 8. Sign in with your organization's OpenID Connect provider, then watch and act on your orchestration cluster from your iPhone: see open user tasks and complete or claim them; see active incidents and resolve them; receive push alerts when new incidents open; lock the app behind Face ID; and keep an eye on pending approvals from a widget or Live Activity. Connect to Camunda 8 Run, a self-managed cluster, or Camunda 8 SaaS. Not affiliated with or endorsed by Camunda.
+> Consent Companion is the approval device for AI agent delegation. When an AI agent wants to act on your behalf, it asks your push relay for scoped permission; the request arrives on your iPhone with the agent's name, the resource, the exact scopes, the justification and a short binding code to match against the agent's own screen. Tap **Approve** or **Deny** right from the notification — or open the Approvals tab to read the full request and see the history of everything you've allowed and refused.
+>
+> It also works as a companion for Camunda 8: sign in with your organization's OpenID Connect provider, then see open user tasks and complete them with their native Camunda Forms rendered on the phone; see active incidents and resolve them; and lock the app behind Face ID.
+>
+> Approvals and alerts go through a push relay that you deploy and operate yourself (the repo includes a Cloudflare Worker). No account is issued by us, no analytics, no data collection. Works with Camunda 8 Run, a self-managed cluster, or Camunda 8 SaaS. Not affiliated with or endorsed by Camunda.
 
-**Keywords**: `camunda,zeebe,bpmn,workflow,tasks,incidents,oidc,on-call,operations`
+**Keywords**: `agent,approval,consent,delegation,camunda,oauth,tasks,incidents,on-call`
 
 **Review notes**
 
-> The app is iPhone-only and connects only to a cluster the user configures; no account is issued by us and no data is collected.
+> The app is iPhone-only and connects only to services the user configures: a push relay they deploy (for agent approvals and push) and, optionally, a Camunda 8 cluster. No account is issued by us and no data is collected.
 >
-> **Demo path (no cluster, no credentials):** tap “Explore with demo data” on the first screen. It loads bundled sample tasks and incidents in memory, skips sign-in and skips the Face ID lock. The same session can be launched directly from the simulator/device with the environment variable `DEMO_MODE=1` (or the launch argument `-demoMode`); add `DEMO_TAB=incidents` (or `-demoTabIncidents`) to open the Incidents tab.
+> **Demo path (no relay, no cluster, no credentials):** tap “Explore with demo data” on the first screen. It loads bundled sample data in memory, skips sign-in and skips the Face ID lock. The Approvals tab — the first tab — shows two pending agent approval requests plus a history of approved, denied and expired ones; Approve/Deny work against that in-memory sample only — nothing is sent anywhere, and there is no real agent behind them. The same session can be launched directly from the simulator/device with the environment variable `DEMO_MODE=1` (or the launch argument `-demoMode`); add `DEMO_TAB=incidents` (or `-demoTabIncidents`) to open the Incidents tab.
 >
-> **Face ID:** when a cluster *is* configured, the app calls `LAContext.evaluatePolicy(.deviceOwnerAuthentication)` on launch and after backgrounding. On a device with neither biometrics nor a passcode set, the app unlocks itself rather than blocking access.
+> **Notification actions:** the Approve / Deny buttons on an approval alert require the optional push relay — the user must enter their own relay URL and token in Settings for approvals to work at all. They are not needed to review the app; the demo path covers the same screens.
+>
+> **Camunda forms:** when a cluster *is* configured and a user task has a Camunda Form, the app fetches it from the cluster (`GET /v2/user-tasks/{key}/form`) and renders its fields (text, number, checkbox, select, radio, date) natively, validating required fields before completion. Tasks without a form complete with a JSON variables editor.
+>
+> **Face ID:** when a service *is* configured, the app calls `LAContext.evaluatePolicy(.deviceOwnerAuthentication)` on launch and after backgrounding. On a device with neither biometrics nor a passcode set, the app unlocks itself rather than blocking access.
 >
 > **Local Network prompt:** if a reviewer points the app at a cluster on the local network (e.g. `http://192.168.x.x:8080/v2`), iOS may ask for Local Network access. Denying it only affects that cluster; the demo path is unaffected.
 >
 > **Notifications:** push alerts are optional and require the reviewer to enter their own relay URL and token — they are not needed to review the app.
 
-**App Privacy answers**: **Data Not Collected** — consistent with `PRIVACY.md`. No tracking (`NSPrivacyTracking` is `false`), no analytics SDKs, no advertising identifiers. The privacy manifests declare only required-reason API use for `UserDefaults`: `CA92.1` (app-local settings, `AppState`/`PushService`) and `1C8F.1` (App Group suite shared with the widget, `Shared/AppGroup.swift`). Both the app and the widget extension bundle a `PrivacyInfo.xcprivacy`; the widget's copy declares `1C8F.1` only. `ITSAppUsesNonExemptEncryption` is already `NO` (standard TLS only) — no export-compliance questionnaire needed.
+**App Privacy answers**: **Data Not Collected** — consistent with `PRIVACY.md`. No tracking (`NSPrivacyTracking` is `false`), no analytics SDKs, no advertising identifiers. The push relay is **user-operated**: the user deploys it and the user is the operator, and it stores approval request metadata only (title, agent name, resource, scopes, justification, binding code, timestamps, decision) plus the device token — the developer never receives any of it. The privacy manifests declare only required-reason API use for `UserDefaults`: `CA92.1` (app-local settings, `AppState`/`PushService`) and `1C8F.1` (App Group suite shared with the widget, `Shared/AppGroup.swift`). Both the app and the widget extension bundle a `PrivacyInfo.xcprivacy`; the widget's copy declares `1C8F.1` only. `ITSAppUsesNonExemptEncryption` is already `NO` (standard TLS only) — no export-compliance questionnaire needed.
 
 ## Upload to TestFlight
 
@@ -57,13 +62,15 @@ The code, icon, screenshots, privacy policy and TestFlight upload workflow are i
 2. Actions → **Release to TestFlight** → Run workflow. It archives both targets with automatic signing (`-allowProvisioningUpdates` + the API key), exports with `method: app-store-connect` and `destination: upload`, and sends the build to App Store Connect.
    - Build number: the archive is built with `CURRENT_PROJECT_VERSION = <input or github.run_number>`; `CFBundleVersion` in both Info.plists expands from `$(CURRENT_PROJECT_VERSION)` and the workflow asserts the archived app and widget both carry it. App Store Connect rejects a `CFBundleVersion` that was already uploaded for the same version, so never reuse a build number.
    - Release version: `MARKETING_VERSION` in `ios/project.yml` (currently `1.0.0`). Bump it for each new App Store version; `CFBundleShortVersionString` expands from it.
-3. In App Store Connect → TestFlight, add yourself to a group, install via TestFlight, verify sign-in, tasks, incidents, push and the widget on a device.
+3. In App Store Connect → TestFlight, add yourself to a group, install via TestFlight, verify approvals (ask, push, Approve/Deny, history), sign-in, tasks + forms, incidents, push and the widget on a device.
 4. Attach the build to the version, paste the metadata above, upload the screenshots from `docs/screenshots/`, and Submit for review. Confirm the screenshots show real content — a blank or launch-screen capture is rejected under guideline 2.3.3.
 
 ## Device verification before submitting
 
+- [ ] Approvals: an agent `POST /approvals` reaches the phone with the binding code; Approve and Deny both work from the notification and from the detail view; history shows the decision; a second decision returns 409 and is surfaced
+- [ ] Approvals tab: two pending demo requests and history in demo mode; read-only, nothing sent
 - [ ] OIDC sign-in against your cluster's Identity (Keycloak): discovery, login, token refresh after expiry, sign-out revokes the refresh token
-- [ ] Tasks: list, claim, complete
+- [ ] Tasks: list, claim, complete; a task with a Camunda Form renders its fields and validates required ones
 - [ ] Incidents: list, resolve
 - [ ] Push: enable notifications, register with the deployed relay, resolve/trigger an incident and see the alert
 - [ ] Widget: add the Pending tasks widget to the Home Screen

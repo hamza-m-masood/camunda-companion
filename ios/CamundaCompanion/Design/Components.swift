@@ -129,8 +129,9 @@ enum StatusTone {
     }
 }
 
-/// Capsule badge for task and incident states:
-/// CREATED amber, ASSIGNING/COMPLETING blue, COMPLETED green, FAILED/CANCELED red.
+/// Capsule badge for task, incident and approval states:
+/// CREATED/PENDING amber, ASSIGNING/COMPLETING blue, COMPLETED/APPROVED green,
+/// FAILED/CANCELED/DENIED red, EXPIRED slate.
 struct StatusPill: View {
     private let text: String
     private let tone: StatusTone
@@ -156,17 +157,19 @@ struct StatusPill: View {
             )
     }
 
-    /// Maps a Camunda state / error type to its pill tone.
+    /// Maps a Camunda state / error type / approval status to its pill tone.
     static func tone(for state: String) -> StatusTone {
         switch state {
-        case "CREATED":
+        case "CREATED", "PENDING":
             return .amber
         case "ASSIGNING", "COMPLETING":
             return .blue
-        case "COMPLETED", "RESOLVED":
+        case "COMPLETED", "RESOLVED", "APPROVED":
             return .green
-        case "FAILED", "CANCELED", "CANCELLED", "TERMINATED", "ACTIVE":
+        case "FAILED", "CANCELED", "CANCELLED", "TERMINATED", "ACTIVE", "DENIED":
             return .red
+        case "EXPIRED":
+            return .slate
         default:
             return .slate
         }
@@ -263,6 +266,38 @@ private struct CompactButtonBody: View {
                     .fill(tint.opacity(isEnabled ? 1 : 0.45))
             )
             .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
+/// Outlined red button for destructive secondary actions such as denying a
+/// delegation request.
+struct DestructiveButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        DestructiveButtonBody(configuration: configuration)
+    }
+}
+
+private struct DestructiveButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(isEnabled ? StatusTone.red.label : Brand.slate)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .padding(.horizontal, 14)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Brand.red.opacity(isEnabled ? 0.10 : 0.05))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Brand.red.opacity(isEnabled ? 0.35 : 0.15), lineWidth: 1)
+            )
+            .opacity(configuration.isPressed ? 0.75 : 1)
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
@@ -399,6 +434,131 @@ struct DetailRow: View {
     }
 }
 
+// MARK: - Chips, codes and wrapping layout
+
+/// Lays its children out left to right, wrapping onto a new line when the next
+/// child would overflow the proposed width. Used for scope chips.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+    var rowSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var widestRow: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                widestRow = max(widestRow, x - spacing)
+                x = 0
+                y += rowHeight + rowSpacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+
+        widestRow = max(widestRow, max(x - spacing, 0))
+        let width = maxWidth.isFinite ? maxWidth : widestRow
+        return CGSize(width: width, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > bounds.width {
+                x = 0
+                y += rowHeight + rowSpacing
+                rowHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: bounds.minX + x, y: bounds.minY + y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: size.width, height: size.height)
+            )
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+    }
+}
+
+/// Small orange-tinted capsule for one permission scope an agent asked for.
+struct ScopeChip: View {
+    let scope: String
+
+    var body: some View {
+        Text(scope)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(StatusTone.amber.label)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Brand.orange.opacity(0.12), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(Brand.orange.opacity(0.28), lineWidth: 1)
+            )
+    }
+}
+
+/// Wrapping row of `ScopeChip`s sized to the available width.
+struct ScopeChips: View {
+    let scopes: [String]
+
+    var body: some View {
+        FlowLayout(spacing: 6, rowSpacing: 6) {
+            ForEach(scopes.indices, id: \.self) { index in
+                ScopeChip(scope: scopes[index])
+            }
+        }
+    }
+}
+
+/// Monospaced capsule that calls out a short verification code, e.g. the
+/// binding code an agent must present when acting on an approval.
+struct CodeCapsule: View {
+    let label: String
+    let code: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "key.fill")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Brand.orange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Text(code)
+                    .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: Brand.smallCornerRadius, style: .continuous)
+                .fill(Brand.orange.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Brand.smallCornerRadius, style: .continuous)
+                .strokeBorder(Brand.orange.opacity(0.30), lineWidth: 1)
+        )
+    }
+}
+
 // MARK: - Formatting helpers
 
 /// Formats Camunda ISO-8601 timestamps for display.
@@ -410,10 +570,38 @@ enum DateFormatting {
         return mediumFormatter.string(from: date)
     }
 
+    /// Medium date + short time for an already-parsed date, e.g. "30 Dec 2026 at 17:00".
+    static func medium(_ date: Date) -> String {
+        mediumFormatter.string(from: date)
+    }
+
     /// True when the timestamp is in the past.
     static func isOverdue(_ iso: String?) -> Bool {
         guard let iso = iso, let date = parse(iso) else { return false }
         return date < Date()
+    }
+
+    /// Abbreviated relative time, e.g. "2 hr. ago".
+    static func relative(_ date: Date) -> String {
+        relativeFormatter.localizedString(for: date, relativeTo: Date())
+    }
+
+    /// Compact countdown such as "expires in 24m", or "expired" once the date
+    /// has passed.
+    static func countdown(until date: Date, now: Date = Date()) -> String {
+        let remaining = date.timeIntervalSince(now)
+        guard remaining > 0 else { return "expired" }
+        let totalMinutes = Int(remaining / 60)
+        if totalMinutes < 1 { return "expires in <1m" }
+        if totalMinutes < 60 { return "expires in \(totalMinutes)m" }
+        let hours = totalMinutes / 60
+        if hours < 24 {
+            let minutes = totalMinutes % 60
+            return minutes == 0 ? "expires in \(hours)h" : "expires in \(hours)h \(minutes)m"
+        }
+        let days = hours / 24
+        let remainder = hours % 24
+        return remainder == 0 ? "expires in \(days)d" : "expires in \(days)d \(remainder)h"
     }
 
     private static func parse(_ iso: String) -> Date? {
@@ -427,6 +615,12 @@ enum DateFormatting {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
+        return formatter
+    }()
+
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
         return formatter
     }()
 }

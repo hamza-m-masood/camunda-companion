@@ -41,7 +41,7 @@ targets:
     info:
       path: CamundaCompanion/Info.plist
       properties:
-        CFBundleDisplayName: Camunda Companion
+        CFBundleDisplayName: Consent Companion
         # XcodeGen seeds the generated Info.plist with literal "1.0" / "1"
         # (InfoPlistGenerator.swift); without these two keys MARKETING_VERSION and
         # CURRENT_PROJECT_VERSION never reach the bundle and every upload reports
@@ -50,8 +50,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
         LSRequiresIPhoneOS: true
-        NSFaceIDUsageDescription: "Face ID keeps Camunda Companion locked until you authenticate."
-        NSLocalNetworkUsageDescription: "Camunda Companion connects to the Camunda 8 cluster you configure on your local network."
+        NSFaceIDUsageDescription: "Face ID keeps Consent Companion locked until you authenticate."
+        NSLocalNetworkUsageDescription: "Consent Companion connects to the Camunda 8 cluster and push relay you configure on your local network."
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         CFBundleURLTypes:
@@ -90,7 +90,7 @@ targets:
     info:
       path: CamundaCompanionWidget/Info.plist
       properties:
-        CFBundleDisplayName: Camunda Companion Widget
+        CFBundleDisplayName: Consent Companion Widget
         # Must match the app's version/build: App Store validation rejects an
         # embedded extension whose CFBundleVersion or CFBundleShortVersionString
         # differs from the host app's.

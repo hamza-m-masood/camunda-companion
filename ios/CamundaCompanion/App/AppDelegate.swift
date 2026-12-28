@@ -6,7 +6,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        let approve = UNNotificationAction(identifier: ApprovalNotification.approve, title: "Approve", options: [])
+        let deny = UNNotificationAction(identifier: ApprovalNotification.deny, title: "Deny", options: [.destructive])
+        let approvalCategory = UNNotificationCategory(
+            identifier: ApprovalNotification.category,
+            actions: [approve, deny],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([approvalCategory])
         return true
     }
 
@@ -27,13 +37,35 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         completionHandler([.banner, .sound, .badge])
     }
 
-    /// Tapping an incident alert opens the Incidents tab.
+    /// Handles notification actions and taps:
+    /// - Approve / Deny on an agent approval alert: decision is sent straight to the relay.
+    /// - Tap on an incident alert: open the Incidents tab.
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        if response.notification.request.content.userInfo["incidentKey"] != nil {
+        let userInfo = response.notification.request.content.userInfo
+
+        if response.actionIdentifier == ApprovalNotification.approve || response.actionIdentifier == ApprovalNotification.deny,
+           let approvalId = userInfo["approvalId"] as? String {
+            let approve = response.actionIdentifier == ApprovalNotification.approve
+            Task {
+                if let client = ApprovalClient.fromStoredConfig() {
+                    _ = try? await client.decide(id: approvalId, approve: approve)
+                    await MainActor.run {
+                        NotificationCenter.default.post(name: .approvalsChanged, object: nil)
+                    }
+                }
+                completionHandler()
+            }
+            return
+        }
+
+        if userInfo["approvalId"] != nil {
+            NotificationCenter.default.post(name: .openApprovalsTab, object: nil)
+        }
+        if userInfo["incidentKey"] != nil {
             NotificationCenter.default.post(name: .openIncidentsTab, object: nil)
         }
         completionHandler()
@@ -42,4 +74,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
 extension Notification.Name {
     static let openIncidentsTab = Notification.Name("dev.hamzamasood.camundacompanion.openIncidentsTab")
+    static let openApprovalsTab = Notification.Name("dev.hamzamasood.camundacompanion.openApprovalsTab")
+    static let approvalsChanged = Notification.Name("dev.hamzamasood.camundacompanion.approvalsChanged")
 }

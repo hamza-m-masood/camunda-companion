@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Detail sheet for a single user task: every field the API returns plus the
-/// claim / unassign / complete actions.
+/// Detail sheet for a single user task: every field the API returns, the task's
+/// linked Camunda Form rendered natively, and the claim / unassign / complete
+/// actions.
 struct TaskDetailView: View {
     let task: UserTask
     let isBusy: Bool
@@ -10,9 +11,13 @@ struct TaskDetailView: View {
     let isDemo: Bool
     let onClaim: () -> Void
     let onUnassign: () -> Void
-    let onComplete: () -> Void
+    let onComplete: ([String: Any]) -> Void
 
+    @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
+
+    @State private var formState: FormState?
+    @State private var isLoadingForm = false
 
     var body: some View {
         NavigationStack {
@@ -39,6 +44,8 @@ struct TaskDetailView: View {
                     SectionHeader(title: "Details")
                 }
 
+                formSection
+
                 Section {
                     actions
                 } header: {
@@ -56,8 +63,74 @@ struct TaskDetailView: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .task(id: task.userTaskKey) {
+                await loadForm()
+            }
         }
     }
+
+    // MARK: - Linked form
+
+    @ViewBuilder
+    private var formSection: some View {
+        if let formState = formState, !formState.fields.isEmpty {
+            Section {
+                FormRenderer(state: formState)
+                    .disabled(isDemo)
+            } header: {
+                SectionHeader(
+                    title: isDemo ? "Form preview" : "Form",
+                    subtitle: isDemo ? "Sample Camunda Form rendered natively" : "Fields this task needs before it can complete"
+                )
+            } footer: {
+                if isDemo {
+                    Text("Preview only. Connect a cluster to load the task's own form.")
+                }
+            }
+        } else if isLoadingForm {
+            Section {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Loading form…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+            } header: {
+                SectionHeader(title: "Form")
+            }
+        }
+    }
+
+    @MainActor
+    private func loadForm() async {
+        if isDemo {
+            if formState == nil, showsDemoFormPreview {
+                formState = FormState(
+                    form: .demoPreview,
+                    initialValues: ["invoiceDecision": .text("approve")]
+                )
+            }
+            return
+        }
+        guard formState == nil else { return }
+        isLoadingForm = true
+        defer { isLoadingForm = false }
+
+        guard let client = await appState.authorizedClient() else { return }
+        guard let form = try? await client.form(forUserTask: task.userTaskKey) else { return }
+        let loaded = FormState(form: form)
+        guard !loaded.fields.isEmpty else { return }
+        formState = loaded
+    }
+
+    /// The bundled demo form mirrors the invoice task, so it is previewed on
+    /// that task rather than on every demo task.
+    private var showsDemoFormPreview: Bool {
+        (task.name ?? "").lowercased().contains("invoice")
+    }
+
+    // MARK: - Header
 
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -77,6 +150,8 @@ struct TaskDetailView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    // MARK: - Actions
 
     @ViewBuilder
     private var actions: some View {
@@ -99,13 +174,22 @@ struct TaskDetailView: View {
             .disabled(isBusy || isDemo)
         }
         Button {
-            onComplete()
+            onComplete(formState?.makeVariables() ?? [:])
         } label: {
             Label("Complete task", systemImage: "checkmark.circle.fill")
         }
         .buttonStyle(PrimaryButtonStyle())
-        .disabled(isBusy || isDemo)
+        .disabled(isBusy || isDemo || isLoadingForm || !formIsValid)
     }
+
+    /// A task without a form (or whose form could not be loaded) can always be
+    /// completed with plain, empty variables.
+    private var formIsValid: Bool {
+        guard let formState = formState, !formState.fields.isEmpty else { return true }
+        return formState.canSubmit
+    }
+
+    // MARK: - Derived text
 
     private var title: String {
         if let name = task.name, !name.isEmpty { return name }

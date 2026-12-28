@@ -5,9 +5,14 @@
 //   POST /register     → register an APNs device token       (Bearer RELAY_TOKEN)
 //   POST /unregister   → remove an APNs device token         (Bearer RELAY_TOKEN)
 //   POST /webhook      → send an arbitrary alert to all devices (Bearer WEBHOOK_TOKEN)
+//   POST /approvals    → agent asks a human to approve an action  (Bearer APPROVAL_API_TOKEN)
+//   GET  /approvals    → list approval requests                  (Bearer APPROVAL_API_TOKEN or RELAY_TOKEN)
+//   GET  /approvals/{id} → fetch one approval request            (Bearer APPROVAL_API_TOKEN or RELAY_TOKEN)
+//   POST /approvals/{id}/decision → approve or deny a request    (Bearer RELAY_TOKEN)
 //
 // Cron (every minute): polls the Camunda Orchestration Cluster API for ACTIVE
 // incidents and pushes an alert for each incident it has not seen before.
+// It also expires overdue pending approval requests (capped per run).
 
 interface KVNamespace {
   get(key: string): Promise<string | null>;
@@ -28,6 +33,7 @@ export interface Env {
   APNS_TEAM_ID: string;
   RELAY_TOKEN?: string;
   WEBHOOK_TOKEN?: string;
+  APPROVAL_API_TOKEN?: string;
   CAMUNDA_BASE_URL?: string;
   CAMUNDA_TOKEN_URL?: string;
   CAMUNDA_CLIENT_ID?: string;
@@ -46,6 +52,33 @@ interface CamundaIncident {
   elementId?: string;
   state?: string;
 }
+
+type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
+
+interface ApprovalRecord {
+  id: string;
+  title: string;
+  agentName: string;
+  agentId?: string;
+  resource: string;
+  scopes: string[];
+  justification?: string;
+  bindingCode?: string;
+  durationMinutes: number;
+  requestedAt: string;
+  expiresAt: string;
+  status: ApprovalStatus;
+  decidedAt: string | null;
+  decidedBy: string | null;
+  denyReason: string | null;
+}
+
+const APPROVAL_PREFIX = "approval:";
+const APPROVAL_DEFAULT_DURATION_MINUTES = 15;
+const APPROVAL_MAX_DURATION_MINUTES = 1440;
+const APPROVAL_LIST_DEFAULT_LIMIT = 50;
+const APPROVAL_LIST_MAX_LIMIT = 100;
+const APPROVAL_CRON_SWEEP_CAP = 200;
 
 const APNS_HOST = "https://api.push.apple.com";
 const APNS_JWT_TTL_SECONDS = 3000; // Apple allows up to 1 hour; refresh at 50 minutes.
@@ -98,11 +131,37 @@ export default {
     if (request.method === "POST" && url.pathname === "/webhook") {
       if (!isAuthorized(request, env.WEBHOOK_TOKEN)) return json({ error: "unauthorized" }, 401);
       const body = (await safeJson(request)) as { title?: unknown; body?: unknown } | null;
-      const title = typeof body?.title === "string" && body.title.length > 0 ? body.title : "Camunda Companion";
+      const title = typeof body?.title === "string" && body.title.length > 0 ? body.title : "Consent Companion";
       const message = typeof body?.body === "string" ? body.body : "";
       if (!message) return json({ error: "body is required" }, 400);
       await broadcast(env, title, message);
       return json({ ok: true });
+    }
+
+    if (request.method === "GET" && url.pathname === "/approvals") {
+      if (!isAuthorizedForApprovalRead(request, env)) return json({ error: "unauthorized" }, 401);
+      return listApprovals(url, env);
+    }
+
+    if (request.method === "POST" && url.pathname === "/approvals") {
+      if (!isAuthorized(request, env.APPROVAL_API_TOKEN)) return json({ error: "unauthorized" }, 401);
+      return createApproval(request, env);
+    }
+
+    const decisionMatch = url.pathname.match(/^\/approvals\/([^/]+)\/decision$/);
+    if (request.method === "POST" && decisionMatch) {
+      if (!isAuthorized(request, env.RELAY_TOKEN)) return json({ error: "unauthorized" }, 401);
+      const id = safeDecode(decisionMatch[1]);
+      if (!id || !isValidApprovalId(id)) return json({ error: "invalid approval id" }, 400);
+      return decideApproval(request, env, id);
+    }
+
+    const approvalMatch = url.pathname.match(/^\/approvals\/([^/]+)$/);
+    if (request.method === "GET" && approvalMatch) {
+      if (!isAuthorizedForApprovalRead(request, env)) return json({ error: "unauthorized" }, 401);
+      const id = safeDecode(approvalMatch[1]);
+      if (!id || !isValidApprovalId(id)) return json({ error: "invalid approval id" }, 400);
+      return getApproval(env, id);
     }
 
     return json({ error: "not found" }, 404);
@@ -112,6 +171,13 @@ export default {
     // Never let a failed poll turn into an unhandled rejection: the cron would
     // simply retry on the next minute anyway.
     ctx.waitUntil(pollIncidents(env).catch((error) => console.error("scheduled poll failed", error)));
+    // Expire overdue approval requests so a stale request cannot be approved
+    // after its window has passed. Capped per run to bound KV operations.
+    ctx.waitUntil(
+      sweepExpiredApprovals(env, APPROVAL_CRON_SWEEP_CAP).catch((error) =>
+        console.error("approval sweep failed", error)
+      )
+    );
   }
 };
 
@@ -345,6 +411,287 @@ async function apnsJWT(env: Env): Promise<string> {
   const token = `${signingInput}.${b64urlBytes(new Uint8Array(signature))}`;
   cachedAPNsJWT = { token, expiresAt: now + APNS_JWT_TTL_SECONDS, cacheKey };
   return token;
+}
+
+// MARK: - Agent approvals
+
+async function createApproval(request: Request, env: Env): Promise<Response> {
+  const body = await safeJson(request);
+  if (!isPlainObject(body)) return json({ error: "body must be a JSON object" }, 400);
+
+  const title = nonEmptyString(body.title);
+  if (!title) return json({ error: "title must be a non-empty string" }, 400);
+  const agentName = nonEmptyString(body.agentName);
+  if (!agentName) return json({ error: "agentName must be a non-empty string" }, 400);
+  const resource = nonEmptyString(body.resource);
+  if (!resource) return json({ error: "resource must be a non-empty string" }, 400);
+
+  if (
+    !Array.isArray(body.scopes) ||
+    body.scopes.length === 0 ||
+    !body.scopes.every((scope) => typeof scope === "string" && scope.trim().length > 0)
+  ) {
+    return json({ error: "scopes must be a non-empty array of non-empty strings" }, 400);
+  }
+  const scopes = body.scopes as string[];
+
+  const agentId = optionalNonEmptyString(body.agentId);
+  if (agentId === INVALID_STRING) return json({ error: "agentId must be a string" }, 400);
+  const justification = optionalNonEmptyString(body.justification);
+  if (justification === INVALID_STRING) return json({ error: "justification must be a string" }, 400);
+  const bindingCode = optionalNonEmptyString(body.bindingCode);
+  if (bindingCode === INVALID_STRING) return json({ error: "bindingCode must be a string" }, 400);
+
+  let durationMinutes = APPROVAL_DEFAULT_DURATION_MINUTES;
+  if (body.durationMinutes !== undefined && body.durationMinutes !== null) {
+    if (typeof body.durationMinutes !== "number" || !Number.isFinite(body.durationMinutes)) {
+      return json({ error: "durationMinutes must be a number" }, 400);
+    }
+    durationMinutes = Math.min(
+      APPROVAL_MAX_DURATION_MINUTES,
+      Math.max(1, Math.floor(body.durationMinutes))
+    );
+  }
+
+  const id = crypto.randomUUID();
+  const now = new Date();
+  const record: ApprovalRecord = {
+    id,
+    title,
+    agentName,
+    ...(agentId ? { agentId } : {}),
+    resource,
+    scopes,
+    ...(justification ? { justification } : {}),
+    ...(bindingCode ? { bindingCode } : {}),
+    durationMinutes,
+    requestedAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + durationMinutes * 60_000).toISOString(),
+    status: "pending",
+    decidedAt: null,
+    decidedBy: null,
+    denyReason: null
+  };
+
+  await env.DEVICES.put(`${APPROVAL_PREFIX}${id}`, JSON.stringify(record));
+
+  // Best effort: the request is already stored, so a push failure must not
+  // fail the create call. The phone can still pick it up from GET /approvals.
+  await pushApprovalRequest(env, record);
+
+  return json(record, 201);
+}
+
+async function pushApprovalRequest(env: Env, record: ApprovalRecord): Promise<void> {
+  const devices = await listDeviceTokens(env);
+  if (devices.length === 0) return;
+
+  const payload: Record<string, unknown> = {
+    aps: {
+      alert: {
+        title: `Approval needed: ${record.agentName}`,
+        body: `${record.title} — ${record.resource}`
+      },
+      sound: "default",
+      category: "APPROVAL"
+    },
+    approvalId: record.id
+  };
+  if (record.bindingCode) payload.bindingCode = record.bindingCode;
+
+  const cap = maxPushesPerRun(env);
+  let pushes = 0;
+  for (const device of devices) {
+    if (pushes >= cap) {
+      console.warn("approval push cap reached; dropping remaining devices", cap);
+      break;
+    }
+    try {
+      await sendPush(env, device, payload);
+    } catch (error) {
+      console.error("approval push failed", error);
+    }
+    pushes++;
+  }
+}
+
+async function listApprovals(url: URL, env: Env): Promise<Response> {
+  const rawStatus = url.searchParams.get("status");
+  const status = rawStatus === null || rawStatus === "" ? "pending" : rawStatus;
+  if (status !== "pending" && status !== "all") {
+    return json({ error: "status must be pending or all" }, 400);
+  }
+
+  let limit = APPROVAL_LIST_DEFAULT_LIMIT;
+  const rawLimit = url.searchParams.get("limit");
+  if (rawLimit !== null && rawLimit !== "") {
+    const parsed = Number(rawLimit);
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      limit = Math.min(APPROVAL_LIST_MAX_LIMIT, Math.floor(parsed));
+    }
+  }
+
+  // Sweep first so a listing never shows an overdue request as still pending.
+  const records = await sweepApprovals(env);
+  const items = (status === "all" ? records : records.filter((r) => r.status === "pending")).sort(
+    (a, b) => timestamp(b.requestedAt) - timestamp(a.requestedAt)
+  );
+
+  return json({ items: items.slice(0, limit) });
+}
+
+async function getApproval(env: Env, id: string): Promise<Response> {
+  const record = await loadAndSweepApproval(env, id);
+  if (!record) return json({ error: "not found" }, 404);
+  return json(record);
+}
+
+async function decideApproval(request: Request, env: Env, id: string): Promise<Response> {
+  const body = await safeJson(request);
+  if (!isPlainObject(body)) return json({ error: "decision must be approve or deny" }, 400);
+  const decision = body.decision;
+  if (decision !== "approve" && decision !== "deny") {
+    return json({ error: "decision must be approve or deny" }, 400);
+  }
+
+  const record = await loadApproval(env, id);
+  if (!record) return json({ error: "not found" }, 404);
+
+  if (record.status !== "pending") {
+    // Already approved/denied/expired: never overwrite a final decision.
+    return json(record, 409);
+  }
+
+  if (isPastExpiry(record)) {
+    record.status = "expired";
+    await env.DEVICES.put(`${APPROVAL_PREFIX}${record.id}`, JSON.stringify(record));
+    return json({ error: "expired", ...record }, 409);
+  }
+
+  record.status = decision === "approve" ? "approved" : "denied";
+  record.decidedAt = new Date().toISOString();
+  record.decidedBy = typeof body.by === "string" && body.by.trim().length > 0 ? body.by : "device";
+  record.denyReason =
+    decision === "deny" && typeof body.reason === "string" && body.reason.trim().length > 0
+      ? body.reason
+      : null;
+
+  await env.DEVICES.put(`${APPROVAL_PREFIX}${record.id}`, JSON.stringify(record));
+  return json(record);
+}
+
+async function loadApproval(env: Env, id: string): Promise<ApprovalRecord | null> {
+  const raw = await env.DEVICES.get(`${APPROVAL_PREFIX}${id}`);
+  if (raw === null) return null;
+  return parseApproval(raw);
+}
+
+// Read one record and expire it if its window has passed.
+async function loadAndSweepApproval(env: Env, id: string): Promise<ApprovalRecord | null> {
+  const record = await loadApproval(env, id);
+  if (!record) return null;
+  if (record.status === "pending" && isPastExpiry(record)) {
+    record.status = "expired";
+    await env.DEVICES.put(`${APPROVAL_PREFIX}${record.id}`, JSON.stringify(record));
+  }
+  return record;
+}
+
+// Read every approval record, flipping overdue pending ones to `expired` and
+// persisting the change. Follows KV cursors so >1,000 approvals work.
+// `maxExpirations` bounds the number of writes (used by cron); when the cap is
+// reached scanning stops early and the returned list may be partial.
+async function sweepApprovals(env: Env, maxExpirations?: number): Promise<ApprovalRecord[]> {
+  const records: ApprovalRecord[] = [];
+  let expirations = 0;
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await env.DEVICES.list(
+      cursor ? { prefix: APPROVAL_PREFIX, cursor } : { prefix: APPROVAL_PREFIX }
+    );
+    for (const key of page.keys) {
+      const raw = await env.DEVICES.get(key.name);
+      if (raw === null) continue;
+      const record = parseApproval(raw);
+      if (!record) continue;
+      if (record.status === "pending" && isPastExpiry(record)) {
+        record.status = "expired";
+        await env.DEVICES.put(key.name, JSON.stringify(record));
+        expirations++;
+        records.push(record);
+        if (maxExpirations !== undefined && expirations >= maxExpirations) return records;
+        continue;
+      }
+      records.push(record);
+    }
+    if (page.list_complete === false && page.cursor) {
+      cursor = page.cursor;
+      continue;
+    }
+    return records;
+  }
+}
+
+async function sweepExpiredApprovals(env: Env, maxExpirations: number): Promise<void> {
+  await sweepApprovals(env, maxExpirations);
+}
+
+function parseApproval(raw: string): ApprovalRecord | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isPlainObject(parsed)) return null;
+    if (typeof parsed.id !== "string" || typeof parsed.status !== "string") return null;
+    if (typeof parsed.requestedAt !== "string" || typeof parsed.expiresAt !== "string") return null;
+    return parsed as unknown as ApprovalRecord;
+  } catch {
+    console.error("approval record was not valid JSON; skipping");
+    return null;
+  }
+}
+
+function isPastExpiry(record: ApprovalRecord): boolean {
+  const expires = Date.parse(record.expiresAt);
+  return Number.isFinite(expires) && expires <= Date.now();
+}
+
+function isAuthorizedForApprovalRead(request: Request, env: Env): boolean {
+  // Fail closed: isAuthorized() returns false for an unset/empty expected token.
+  return isAuthorized(request, env.APPROVAL_API_TOKEN) || isAuthorized(request, env.RELAY_TOKEN);
+}
+
+function isValidApprovalId(id: string): boolean {
+  return /^[A-Za-z0-9-]{1,64}$/.test(id);
+}
+
+function safeDecode(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+// Sentinel for optional string fields: distinguishes "absent" (undefined) from
+// "present but not a string" (invalid).
+const INVALID_STRING = Symbol("invalid-string");
+
+function optionalNonEmptyString(value: unknown): string | undefined | typeof INVALID_STRING {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") return INVALID_STRING;
+  return value.trim().length > 0 ? value : undefined;
+}
+
+function timestamp(iso: string): number {
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 // MARK: - Helpers
